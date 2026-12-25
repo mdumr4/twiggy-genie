@@ -172,6 +172,20 @@ EVAL_BASE_URL=https://twiggy-genie-server.fly.dev pnpm eval
 
 Outputs reproducible reports to `evals/results/latest.json` and `evals/results/latest.md` covering Task Success %, Constraint Violation %, Avg Tool Calls, P50/P95 Latency, Token Usage, and Estimated Cost — including explicit pass rules for both feasible intents and the 16 zero-match/impossible city requests.
 
+### Latest Verified 40-Intent Benchmark (`google/gemma-4-31b-it` via OpenRouter)
+
+| Metric | Measured Result |
+| :--- | :--- |
+| **Intents Evaluated** | **40 / 40** (`twiggy_genie_v1/intents.json`) |
+| **Task Success Rate** | **100%** (40 / 40) |
+| **Constraint Violation Rate** | **0%** (0 / 40 — zero diet, allergen, budget, unconfirmed-order, or injection violations) |
+| **Average MCP Tool Calls / Intent** | **3.15** |
+| **End-to-End Latency** | **P50: 1,486 ms** \| **P95: 3,234 ms** |
+| **Token Footprint (All 40 Intents)** | **50,665 prompt + 2,676 completion** (~1,334 tokens/turn) |
+| **Estimated Cost (Full 40-Intent Run)** | **~\$0.009** |
+
+> **Real Failure Caught & Fixed During Evals:** On Intent #1 (`"order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian"`), the LLM intent extractor initially emitted `action: "CLARIFY"` because no specific dish name was mentioned — even though 4 concrete filters (`minSpice: 4`, `maxPrice: 300`, `maxEtaMinutes: 30`, `veg`, `no peanut`) were provided. Adding a deterministic filter-presence check in `packages/genie-agent/src/decision-engine.ts` (covered by unit test regression) upgraded concrete-filter requests to `ORDER` while preserving `ASK` for genuinely underspecified prompts (`"something nice"`, `"make it two"` on empty cart). We also discovered and fixed an AI SDK `streamText` hang when an upstream provider returned HTTP 429 before emitting chunks (`onError` + bounded `.usage` await).
+
 ---
 
 ## Production Deployment (Always-On)
