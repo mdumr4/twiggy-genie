@@ -28,6 +28,7 @@ export interface AppConfig {
   readonly openAiCompatBaseUrl: string | undefined;
   readonly openAiCompatApiKey: string | undefined;
   readonly openAiCompatModel: string | undefined;
+  readonly evalLockModel: boolean;
   readonly enableSimulator: boolean;
 }
 
@@ -76,6 +77,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     openAiCompatBaseUrl: env.OPENAI_COMPAT_BASE_URL?.trim() || undefined,
     openAiCompatApiKey: env.OPENAI_COMPAT_API_KEY?.trim() || undefined,
     openAiCompatModel: env.OPENAI_COMPAT_MODEL?.trim() || undefined,
+    evalLockModel: env.EVAL_LOCK_MODEL === 'true',
     enableSimulator: env.DISABLE_SIMULATOR !== 'true' && nodeEnv !== 'test',
   };
 }

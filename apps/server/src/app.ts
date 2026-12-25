@@ -11,6 +11,7 @@ import {
   PlaceOrderUseCase,
   PreviewOrderUseCase,
   SCOPE_PRESETS,
+  SearchDishesUseCase,
   SearchRestaurantsUseCase,
   SetCartConstraintsUseCase,
   TrackOrderUseCase,
@@ -18,14 +19,16 @@ import {
   ViewCartUseCase,
   type ClockPort,
   type IdGeneratorPort,
+  type McpScope,
   type ScopePreset,
   type UserProfile,
 } from '@twiggy/domain';
+import { GenieOrchestrator } from '@twiggy/genie-agent';
+import { createTwiggyMcpHandler } from '@twiggy/mcp-server';
 import { Hono } from 'hono';
-import { getCookie, setCookie, deleteCookie } from 'hono/cookie';
+import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { cors } from 'hono/cors';
 import { stream, streamSSE } from 'hono/streaming';
-import { GenieAgentService } from './agent/genie-agent.js';
 import { AuthAndVaultService } from './auth/vault-service.js';
 import type { AppConfig } from './config.js';
 import type { DatabaseHandle } from './db/client.js';
@@ -42,7 +45,6 @@ import { AppMetrics } from './infra/metrics.js';
 import { SlidingWindowRateLimiter } from './infra/rate-limit.js';
 import { getContextualSuggestions } from './infra/weather.js';
 import { logger } from './logger.js';
-import { createTwiggyMcpHandler } from './mcp/mcp-server.js';
 import { DurableOrderSimulator, PostgresOrderEventBus } from './simulator/order-simulator.js';
 
 export interface ServerBundle {
@@ -52,6 +54,13 @@ export interface ServerBundle {
   readonly orders: PostgresOrderRepository;
   readonly metrics: AppMetrics;
   readonly close: () => Promise<void>;
+}
+
+interface ResolvedAuth {
+  readonly user: UserProfile;
+  readonly kind: 'web_session' | 'mcp_token';
+  readonly scopes: readonly string[] | 'ALL';
+  readonly rawMcpToken?: string;
 }
 
 const SESSION_COOKIE = 'twiggy_session';
@@ -77,7 +86,8 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   const authVault = new AuthAndVaultService(config.jwtSecret, users, vault);
   const simulator = new DurableOrderSimulator(orders, eventBus, 2_000);
 
-  const searchUseCase = new SearchRestaurantsUseCase(catalog, carts);
+  const searchRestaurantsUseCase = new SearchRestaurantsUseCase(catalog, carts);
+  const searchDishesUseCase = new SearchDishesUseCase(catalog, carts);
   const getMenuUseCase = new GetMenuUseCase(catalog, carts);
   const viewCartUseCase = new ViewCartUseCase(carts, catalog);
   const addToCartUseCase = new AddToCartUseCase(carts, catalog);
@@ -94,7 +104,7 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
     carts,
     confirmations,
     orders,
-    vault,
+    audit: vault,
     eventBus,
     clock,
     ids,
@@ -107,7 +117,6 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
 
   const app = new Hono();
 
-  // CORS (supports local Next.js + configured production origin)
   const allowedOrigins = new Set(
     config.corsOrigin
       .split(',')
@@ -139,7 +148,6 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
     }),
   );
 
-  // Request correlation ID + metrics
   app.use('*', async (c, next) => {
     metrics.recordHttpRequest();
     const corrId = c.req.header('x-request-id') ?? randomUUID();
@@ -147,28 +155,83 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
     await next();
   });
 
-  // Helper: resolve authenticated user from Cookie OR Bearer JWT
-  async function resolveUser(c: any): Promise<UserProfile | null> {
+  // =========================================================================
+  // STRICT AUTH & LEAST-PRIVILEGE REST SCOPE GUARDS (Security Fix)
+  // =========================================================================
+  async function resolveAuth(c: any): Promise<ResolvedAuth | null> {
     const authHeader = c.req.header('authorization');
     if (authHeader?.toLowerCase().startsWith('bearer ')) {
       const token = authHeader.slice(7).trim();
-      const verifiedMcp = await authVault.verifyMcpBearerToken(token);
-      if (verifiedMcp) return verifiedMcp.user;
       const verifiedWeb = await authVault.verifyWebSession(token);
-      if (verifiedWeb) return verifiedWeb;
+      if (verifiedWeb) {
+        return { user: verifiedWeb, kind: 'web_session', scopes: 'ALL' };
+      }
+      const verifiedMcp = await authVault.verifyMcpBearerToken(token);
+      if (verifiedMcp) {
+        return {
+          user: verifiedMcp.user,
+          kind: 'mcp_token',
+          scopes: verifiedMcp.scopes,
+          rawMcpToken: token,
+        };
+      }
     }
     const cookieToken = getCookie(c, SESSION_COOKIE);
     if (cookieToken) {
-      return authVault.verifyWebSession(cookieToken);
+      const verifiedWeb = await authVault.verifyWebSession(cookieToken);
+      if (verifiedWeb) {
+        return { user: verifiedWeb, kind: 'web_session', scopes: 'ALL' };
+      }
     }
     return null;
+  }
+
+  /**
+   * Vault management & Profile editing MUST NEVER be accessible via an MCP Bearer token!
+   * Prevents a browse/cart/full MCP token from escalating privileges or altering allergens/address.
+   */
+  async function requireWebSession(c: any): Promise<UserProfile | Response> {
+    const auth = await resolveAuth(c);
+    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    if (auth.kind !== 'web_session') {
+      return c.json(
+        {
+          error: 'WEB_SESSION_REQUIRED',
+          message: 'MCP Bearer tokens cannot access account profile mutations or the MCP Token Vault.',
+        },
+        403,
+      );
+    }
+    return auth.user;
+  }
+
+  /**
+   * Commerce REST endpoints enforce the EXACT same least-privilege scopes as /mcp
+   * whenever an MCP Bearer token is presented.
+   */
+  async function requireCommerceScope(
+    c: any,
+    requiredScope: McpScope,
+  ): Promise<ResolvedAuth | Response> {
+    const auth = await resolveAuth(c);
+    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    if (auth.scopes !== 'ALL' && !auth.scopes.includes(requiredScope)) {
+      return c.json(
+        {
+          error: 'SCOPE_DENIED',
+          message: `Token lacks required scope "${requiredScope}" for this endpoint.`,
+        },
+        403,
+      );
+    }
+    return auth;
   }
 
   // =========================================================================
   // Health & Observability
   // =========================================================================
   app.get('/health', (c) =>
-    c.json({ status: 'ok', service: 'twiggy-genie-server', version: '1.1.0' }),
+    c.json({ status: 'ok', service: 'twiggy-genie-server', version: '1.2.0' }),
   );
 
   app.get('/ready', async (c) => {
@@ -298,24 +361,24 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.get('/api/auth/me', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    return c.json({ user });
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
+    return c.json({ user: userOrRes });
   });
 
   // =========================================================================
-  // Profile, Preference Memory (G2), & Weather/Time Suggestions (Bonus)
+  // Profile (PATCH strictly web_session ONLY!) & Context Suggestions
   // =========================================================================
   app.get('/api/profile', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const ctx = await userContextUseCase.execute(user);
-    return c.json(ctx.ok ? ctx.data : { profile: user });
+    const authOrRes = await requireCommerceScope(c, 'catalog:read');
+    if (authOrRes instanceof Response) return authOrRes;
+    const ctx = await userContextUseCase.execute(authOrRes.user);
+    return c.json(ctx.ok ? ctx.data : { profile: authOrRes.user });
   });
 
   app.patch('/api/profile', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
     try {
       const body = (await c.req.json()) as {
         name?: string;
@@ -341,7 +404,7 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
         patch.defaultBudgetInr = Math.round(body.defaultBudgetInr);
       }
 
-      const updated = await users.updateProfile(user.id, patch as any);
+      const updated = await users.updateProfile(userOrRes.id, patch as any);
       return c.json({ user: updated });
     } catch (err) {
       return c.json(
@@ -352,11 +415,11 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.get('/api/context/suggestions', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'catalog:read');
+    if (authOrRes instanceof Response) return authOrRes;
     const [suggestions, ctx] = await Promise.all([
-      getContextualSuggestions(user.city),
-      userContextUseCase.execute(user),
+      getContextualSuggestions(authOrRes.user.city),
+      userContextUseCase.execute(authOrRes.user),
     ]);
     return c.json({
       suggestions,
@@ -365,11 +428,11 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   // =========================================================================
-  // MCP Token Vault (Short-Lived Scoped Tokens, Exchange, Instant Revoke, Audit)
+  // MCP Token Vault (STRICTLY web_session ONLY — never reachable by MCP tokens!)
   // =========================================================================
   app.post('/api/vault/tokens', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
     const body = (await c.req.json().catch(() => ({}))) as {
       label?: string;
       preset?: ScopePreset;
@@ -379,10 +442,10 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
     const preset: ScopePreset =
       body.preset && body.preset in SCOPE_PRESETS ? body.preset : 'full';
     const minted = await authVault.mintMcpToken({
-      userId: user.id,
+      userId: userOrRes.id,
       label: body.label || `MCP Token (${preset})`,
       preset,
-      ttlSeconds: body.ttlSeconds ?? 900, // 15 min default short-lived token!
+      ttlSeconds: body.ttlSeconds ?? 900,
       tokenType: body.tokenType ?? 'short_jwt',
     });
     return c.json(
@@ -399,16 +462,16 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.get('/api/vault/tokens', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const list = await vault.listForUser(user.id);
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
+    const list = await vault.listForUser(userOrRes.id);
     return c.json({ tokens: list, mcpEndpoint: `${config.publicBaseUrl}/mcp` });
   });
 
   app.delete('/api/vault/tokens/:id', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const revoked = await vault.revokeToken(c.req.param('id'), user.id);
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
+    const revoked = await vault.revokeToken(c.req.param('id'), userOrRes.id);
     if (!revoked) return c.json({ error: 'NOT_FOUND', message: 'Token not found or already revoked.' }, 404);
     return c.json({ ok: true, revoked: true });
   });
@@ -432,23 +495,25 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.get('/api/vault/audit', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const logs = await vault.listAuditLogs(user.id, 60);
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
+    const logs = await vault.listAuditLogs(userOrRes.id, 60);
     return c.json({ logs });
   });
 
   // =========================================================================
-  // Commerce REST API (M2 — Same Domain Core & Guardrails as MCP)
+  // Commerce REST API (Scope-enforced!)
   // =========================================================================
   app.get('/api/restaurants', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'catalog:read');
+    if (authOrRes instanceof Response) return authOrRes;
     const q = c.req.query();
-    const res = await searchUseCase.execute(user, {
+    const res = await searchRestaurantsUseCase.execute(authOrRes.user, {
       city: q.city,
       cuisine: q.cuisine,
       query: q.query,
+      dishQuery: q.dishQuery,
+      restaurantQuery: q.restaurantQuery,
       vegOnly: q.vegOnly === 'true',
       jainOnly: q.jainOnly === 'true',
       maxPrice: q.maxPrice ? Number(q.maxPrice) : undefined,
@@ -456,17 +521,38 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
       maxEtaMinutes: q.maxEtaMinutes ? Number(q.maxEtaMinutes) : undefined,
       minSpice: q.minSpice ? Number(q.minSpice) : undefined,
       maxSpice: q.maxSpice ? Number(q.maxSpice) : undefined,
+      sortBy: (q.sortBy as 'eta' | 'rating' | 'price') || undefined,
       onlyOpen: q.onlyOpen !== 'false',
       limit: q.limit ? Number(q.limit) : undefined,
     });
     return res.ok ? c.json(res.data) : c.json(res, 400);
   });
 
-  app.get('/api/restaurants/:id/menu', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+  app.get('/api/dishes', async (c) => {
+    const authOrRes = await requireCommerceScope(c, 'catalog:read');
+    if (authOrRes instanceof Response) return authOrRes;
     const q = c.req.query();
-    const res = await getMenuUseCase.execute(user, {
+    const res = await searchDishesUseCase.execute(authOrRes.user, {
+      city: q.city,
+      dishQuery: q.dishQuery ?? q.query,
+      cuisine: q.cuisine,
+      vegOnly: q.vegOnly === 'true',
+      jainOnly: q.jainOnly === 'true',
+      maxPrice: q.maxPrice ? Number(q.maxPrice) : undefined,
+      maxEtaMinutes: q.maxEtaMinutes ? Number(q.maxEtaMinutes) : undefined,
+      minSpice: q.minSpice ? Number(q.minSpice) : undefined,
+      maxSpice: q.maxSpice ? Number(q.maxSpice) : undefined,
+      sortBy: (q.sortBy as 'eta' | 'rating' | 'price') || undefined,
+      limit: q.limit ? Number(q.limit) : undefined,
+    });
+    return res.ok ? c.json(res.data) : c.json(res, 400);
+  });
+
+  app.get('/api/restaurants/:id/menu', async (c) => {
+    const authOrRes = await requireCommerceScope(c, 'catalog:read');
+    if (authOrRes instanceof Response) return authOrRes;
+    const q = c.req.query();
+    const res = await getMenuUseCase.execute(authOrRes.user, {
       restaurantId: c.req.param('id'),
       search: q.search,
       maxPrice: q.maxPrice ? Number(q.maxPrice) : undefined,
@@ -478,18 +564,18 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.get('/api/cart', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const res = await viewCartUseCase.execute(user);
+    const authOrRes = await requireCommerceScope(c, 'cart:read');
+    if (authOrRes instanceof Response) return authOrRes;
+    const res = await viewCartUseCase.execute(authOrRes.user);
     return res.ok ? c.json(res.data) : c.json(res, 400);
   });
 
   app.post('/api/cart/items', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'cart:write');
+    if (authOrRes instanceof Response) return authOrRes;
     const body = (await c.req.json().catch(() => ({}))) as { dishId?: string; quantity?: number };
     if (!body.dishId) return c.json({ ok: false, errorCode: 'INVALID_INPUT', message: 'dishId required.' }, 400);
-    const res = await addToCartUseCase.execute(user, {
+    const res = await addToCartUseCase.execute(authOrRes.user, {
       dishId: body.dishId,
       quantity: body.quantity,
     });
@@ -497,13 +583,13 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.patch('/api/cart/items/:dishId', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'cart:write');
+    if (authOrRes instanceof Response) return authOrRes;
     const body = (await c.req.json().catch(() => ({}))) as { quantity?: number };
     if (typeof body.quantity !== 'number') {
       return c.json({ ok: false, errorCode: 'INVALID_INPUT', message: 'quantity number required.' }, 400);
     }
-    const res = await updateCartItemUseCase.execute(user, {
+    const res = await updateCartItemUseCase.execute(authOrRes.user, {
       dishId: c.req.param('dishId'),
       quantity: body.quantity,
     });
@@ -511,9 +597,9 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.delete('/api/cart/items/:dishId', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const res = await updateCartItemUseCase.execute(user, {
+    const authOrRes = await requireCommerceScope(c, 'cart:write');
+    if (authOrRes instanceof Response) return authOrRes;
+    const res = await updateCartItemUseCase.execute(authOrRes.user, {
       dishId: c.req.param('dishId'),
       quantity: 0,
     });
@@ -521,61 +607,60 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.post('/api/cart/constraints', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'cart:write');
+    if (authOrRes instanceof Response) return authOrRes;
     const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
-    const res = await setConstraintsUseCase.execute(user, {
+    const res = await setConstraintsUseCase.execute(authOrRes.user, {
       maxTotalInr: body.maxTotalInr,
       maxEtaMinutes: body.maxEtaMinutes,
       extraAllergens: body.extraAllergens,
-      minSpice: body.minSpice,
-      maxSpice: body.maxSpice,
+      dietOverride: body.dietOverride,
       clear: Boolean(body.clear),
     });
     return res.ok ? c.json(res.data) : c.json(res, 400);
   });
 
   app.post('/api/orders/preview', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'cart:read');
+    if (authOrRes instanceof Response) return authOrRes;
     const body = (await c.req.json().catch(() => ({}))) as {
       acknowledgeHighValueConfirmationId?: string;
     };
-    const res = await previewOrderUseCase.execute(user, {
+    const res = await previewOrderUseCase.execute(authOrRes.user, {
       acknowledgeHighValueConfirmationId: body.acknowledgeHighValueConfirmationId,
     });
     return res.ok ? c.json(res.data) : c.json(res, 422);
   });
 
   app.post('/api/orders', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'order:place');
+    if (authOrRes instanceof Response) return authOrRes;
     const body = (await c.req.json().catch(() => ({}))) as { confirmationId?: string };
-    const res = await placeOrderUseCase.execute(user, {
+    const res = await placeOrderUseCase.execute(authOrRes.user, {
       confirmationId: body.confirmationId ?? '',
     });
-    return res.ok ? c.json(res.data, res.data.idempotentReplay ? 200 : 201) : c.json(res, 422);
+    return res.ok ? c.json(res.data, 201) : c.json(res, 422);
   });
 
   app.get('/api/orders', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const list = await orders.listOrdersForUser(user.id, 30);
+    const authOrRes = await requireCommerceScope(c, 'catalog:read');
+    if (authOrRes instanceof Response) return authOrRes;
+    const list = await orders.listOrdersForUser(authOrRes.user.id, 30);
     return c.json({ orders: list });
   });
 
   app.get('/api/orders/:id', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const res = await trackOrderUseCase.execute(user, { orderId: c.req.param('id') });
+    const authOrRes = await requireCommerceScope(c, 'catalog:read');
+    if (authOrRes instanceof Response) return authOrRes;
+    const res = await trackOrderUseCase.execute(authOrRes.user, { orderId: c.req.param('id') });
     return res.ok ? c.json(res.data) : c.json(res, 404);
   });
 
   app.post('/api/orders/:id/cancel', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'order:cancel');
+    if (authOrRes instanceof Response) return authOrRes;
     const body = (await c.req.json().catch(() => ({}))) as { reason?: string };
-    const res = await cancelOrderUseCase.execute(user, {
+    const res = await cancelOrderUseCase.execute(authOrRes.user, {
       orderId: c.req.param('id'),
       reason: body.reason,
     });
@@ -583,21 +668,20 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.post('/api/orders/:id/advance', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const updated = await simulator.advanceOrderManually(c.req.param('id'), user.id);
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
+    const updated = await simulator.advanceOrderManually(c.req.param('id'), userOrRes.id);
     if (!updated) {
       return c.json({ error: 'CANNOT_ADVANCE', message: 'Order not found or already in terminal state.' }, 409);
     }
     return c.json({ order: updated });
   });
 
-  // Live Order Tracking SSE (G3 — Backed by PostgreSQL LISTEN/NOTIFY)
   app.get('/api/orders/:id/stream', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'catalog:read');
+    if (authOrRes instanceof Response) return authOrRes;
     const orderId = c.req.param('id');
-    const existing = await orders.getOrderByIdForUser(orderId, user.id);
+    const existing = await orders.getOrderByIdForUser(orderId, authOrRes.user.id);
     if (!existing) return c.json({ error: 'NOT_FOUND' }, 404);
 
     return streamSSE(c, async (sseStream) => {
@@ -617,7 +701,7 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
 
       let closed = false;
       const unsub = await eventBus.subscribeOrderStatus((ev) => {
-        if (closed || ev.orderId !== orderId || ev.userId !== user.id) return;
+        if (closed || ev.orderId !== orderId || ev.userId !== authOrRes.user.id) return;
         void sseStream.writeSSE({
           event: 'status',
           data: JSON.stringify(ev),
@@ -641,7 +725,7 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   // =========================================================================
-  // STATELESS REMOTE MCP SERVER (PART 3 — MCP SDK v2 createMcpHandler)
+  // STATELESS REMOTE MCP SERVER (Mounted from @twiggy/mcp-server)
   // =========================================================================
   async function handleAuthedMcpRequest(rawRequest: Request): Promise<Response> {
     const ip = rawRequest.headers.get('x-forwarded-for')?.split(',')[0]?.trim() || 'local';
@@ -724,39 +808,43 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   app.all('/mcp', async (c) => handleAuthedMcpRequest(c.req.raw));
 
   // =========================================================================
-  // GENIE STREAMING AGENT & PERSISTED CHAT HISTORY (PART 1 — M4 + G1)
+  // GENIE 4-STEP AGENT GATEWAY (Mounted from @twiggy/genie-agent)
   // =========================================================================
-  const genieAgent = new GenieAgentService(config, chats, handleAuthedMcpRequest);
+  const genieOrchestrator = new GenieOrchestrator(config, chats, handleAuthedMcpRequest);
 
   app.get('/api/chat/sessions', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const sessions = await chats.listSessionsForUser(user.id, 25);
+    const auth = await resolveAuth(c);
+    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const sessions = await chats.listSessionsForUser(auth.user.id, 25);
     return c.json({ sessions });
   });
 
   app.post('/api/chat/sessions', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const auth = await resolveAuth(c);
+    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
     const body = (await c.req.json().catch(() => ({}))) as { title?: string };
-    const session = await chats.createSession(user.id, body.title?.trim() || 'New Order Chat');
+    const session = await chats.createSession(auth.user.id, body.title?.trim() || 'New Order Chat');
     return c.json({ session }, 201);
   });
 
   app.get('/api/chat/sessions/:id/messages', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const session = await chats.getSessionForUser(c.req.param('id'), user.id);
+    const auth = await resolveAuth(c);
+    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const session = await chats.getSessionForUser(c.req.param('id'), auth.user.id);
     if (!session) return c.json({ error: 'NOT_FOUND' }, 404);
     const messages = await chats.listMessages(session.id, 100);
     return c.json({ session, messages });
   });
 
   app.post('/api/chat', async (c) => {
-    const user = await resolveUser(c);
-    if (!user) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const auth = await resolveAuth(c);
+    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    // If an MCP token calls /api/chat (e.g. eval harness), require full ordering scopes
+    if (auth.kind === 'mcp_token' && !auth.scopes.includes('cart:write')) {
+      return c.json({ error: 'SCOPE_DENIED', message: 'Insufficient scope for Genie chat.' }, 403);
+    }
 
-    const limitCheck = chatLimiter.check(user.id);
+    const limitCheck = chatLimiter.check(auth.user.id);
     if (!limitCheck.allowed) {
       return c.json(
         { error: 'RATE_LIMITED', message: 'Chat rate limit exceeded. Please wait a moment.' },
@@ -775,26 +863,13 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
       return c.json({ error: 'INVALID_INPUT', message: 'message is required.' }, 400);
     }
 
-    // Mint an ephemeral 5-minute MCP JWT for Genie's internal MCP client (or reuse caller's valid MCP token)
+    // Reuse valid MCP token if provided, or mint a 5-min ephemeral MCP JWT for web sessions
     let mcpBearer: string;
-    const authHeader = c.req.header('authorization');
-    if (authHeader?.toLowerCase().startsWith('bearer ')) {
-      const candidate = authHeader.slice(7).trim();
-      const verifiedMcp = await authVault.verifyMcpBearerToken(candidate);
-      if (verifiedMcp) {
-        mcpBearer = candidate;
-      } else {
-        const minted = await authVault.mintMcpToken({
-          userId: user.id,
-          label: 'Genie Ephemeral Turn Token',
-          preset: 'full',
-          ttlSeconds: 300,
-        });
-        mcpBearer = minted.token;
-      }
+    if (auth.kind === 'mcp_token' && auth.rawMcpToken) {
+      mcpBearer = auth.rawMcpToken;
     } else {
       const minted = await authVault.mintMcpToken({
-        userId: user.id,
+        userId: auth.user.id,
         label: 'Genie Ephemeral Turn Token',
         preset: 'full',
         ttlSeconds: 300,
@@ -802,38 +877,50 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
       mcpBearer = minted.token;
     }
 
+    const [weatherCtx, openCuisinesInCity] = await Promise.all([
+      getContextualSuggestions(auth.user.city),
+      catalog.getOpenCuisinesInCity(auth.user.city),
+    ]);
+
     if (body.stream === false) {
-      const result = await genieAgent.runTurn({
-        user,
+      const result = await genieOrchestrator.runTurn({
+        user: auth.user,
         bearerToken: mcpBearer,
         sessionId: body.sessionId,
         message: body.message.trim(),
         explicitUiAction: body.explicitUiAction,
+        weatherHeadline: weatherCtx.headline,
+        openCuisinesInCity,
       });
       return c.json(result);
     }
 
-    // Stream NDJSON events (tool_call, tool_result, guardrail, token, done) for G1 live UI
     c.header('Content-Type', 'application/x-ndjson; charset=utf-8');
     c.header('Cache-Control', 'no-cache');
     return stream(c, async (out) => {
       try {
-        await genieAgent.runTurn({
-          user,
+        await genieOrchestrator.runTurn({
+          user: auth.user,
           bearerToken: mcpBearer,
           sessionId: body.sessionId,
           message: body.message!.trim(),
           explicitUiAction: body.explicitUiAction,
+          weatherHeadline: weatherCtx.headline,
+          openCuisinesInCity,
           onEvent: (ev) => {
             void out.write(`${JSON.stringify(ev)}\n`);
           },
         });
-      } catch (err) {
+      } catch (err: any) {
         logger.error({ err }, 'Genie chat stream error');
+        const msg = String(err?.message ?? '');
+        const is429 = err?.statusCode === 429 || /rate_limit|429/i.test(msg);
         await out.write(
           `${JSON.stringify({
             type: 'error',
-            message: 'Genie ran into a temporary issue. Please try again.',
+            message: is429
+              ? 'LLM rate limit briefly reached — please wait a few seconds and try again.'
+              : 'Genie ran into a temporary issue. Please try again.',
           })}\n`,
         );
       }

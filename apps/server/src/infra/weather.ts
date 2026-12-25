@@ -102,8 +102,8 @@ export async function getContextualSuggestions(
   } else if (mealWindow === 'evening_snacks') {
     headline = `Chai-time snacks in ${city}`;
     prompts.push(
-      'Something crispy and spicy under ₹200 that arrives fast',
-      'Bhai shaam ke liye kuch chatpata ₹200 ke andar bhej de',
+      'Show me spicy Street Food or South Indian dishes under ₹300 arriving fast',
+      'Bhai shaam ke liye kuch chatpata ₹250 ke andar bhej de',
     );
   } else {
     headline = `Dinner time in ${city}${weather.temperatureC !== null ? ` · ${Math.round(weather.temperatureC)}°C` : ''}`;

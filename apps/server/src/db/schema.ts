@@ -44,6 +44,10 @@ export const chatSessions = pgTable(
     title: varchar('title', { length: 160 }).notNull().default('New Order Chat'),
     pendingConfirmationId: varchar('pending_confirmation_id', { length: 64 }),
     pendingHighValueConfirmationId: varchar('pending_high_value_confirmation_id', { length: 64 }),
+    awaitingConfirmationMode: varchar('awaiting_confirmation_mode', { length: 24 })
+      .notNull()
+      .default('NONE'),
+    lastShownDishes: jsonb('last_shown_dishes').$type<unknown[]>().notNull().default([]),
     createdAt: timestamp('created_at', { withTimezone: true }).notNull().defaultNow(),
     updatedAt: timestamp('updated_at', { withTimezone: true }).notNull().defaultNow(),
   },

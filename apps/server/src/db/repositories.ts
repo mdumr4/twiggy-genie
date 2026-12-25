@@ -15,6 +15,8 @@ import {
   type ConfirmationStage,
   type Diet,
   type Dish,
+  type DishSearchHit,
+  type DishSearchQuery,
   type Order,
   type OrderConfirmation,
   type OrderItemSnapshot,
@@ -223,13 +225,172 @@ export class PostgresUserRepository {
   }
 }
 
+const FILLER_QUERY_WORDS = new Set([
+  'crispy',
+  'crunchy',
+  'hot',
+  'fresh',
+  'light',
+  'heavy',
+  'tasty',
+  'yummy',
+  'delicious',
+  'good',
+  'best',
+  'nice',
+  'fast',
+  'quick',
+  'spicy',
+  'mild',
+  'food',
+  'dish',
+  'dishes',
+  'meal',
+  'lunch',
+  'dinner',
+  'breakfast',
+  'snack',
+  'snacks',
+  'starter',
+  'starters',
+  'something',
+  'anything',
+  'veg',
+  'vegetarian',
+  'nonveg',
+  'jain',
+  'near',
+  'me',
+]);
+
+function extractMeaningfulTokens(raw: string | undefined): string[] {
+  if (!raw) return [];
+  return raw
+    .toLowerCase()
+    .trim()
+    .split(/\s+/)
+    .filter((t) => (t.length >= 2 || /^\d+$/.test(t)) && !FILLER_QUERY_WORDS.has(t));
+}
+
 export class PostgresCatalogSearchAdapter implements CatalogSearchPort {
   constructor(private readonly handle: DatabaseHandle) {}
+
+  async getOpenCuisinesInCity(city: City): Promise<readonly string[]> {
+    const db = this.handle.db as any;
+    const rows: Array<{ cuisine: string }> = await db
+      .select({ cuisine: restaurants.cuisine })
+      .from(restaurants)
+      .where(and(eq(restaurants.city, city), eq(restaurants.isOpen, true)));
+    return [...new Set(rows.map((r) => r.cuisine))].sort();
+  }
+
+  async searchDishes(query: DishSearchQuery): Promise<{
+    readonly dishes: readonly DishSearchHit[];
+    readonly totalMatches: number;
+    readonly blockedBySafetyCount: number;
+    readonly blockedReasonsSummary: readonly string[];
+  }> {
+    const db = this.handle.db as any;
+    const restRows: (typeof restaurants.$inferSelect)[] = await db
+      .select()
+      .from(restaurants)
+      .where(and(eq(restaurants.city, query.city), eq(restaurants.isOpen, true)));
+
+    const cuisineLower = query.cuisine?.toLowerCase();
+    const restMap = new Map<string, Restaurant>();
+    for (const row of restRows) {
+      const r = mapRestaurantRow(row);
+      if (cuisineLower && !r.cuisine.toLowerCase().includes(cuisineLower)) continue;
+      restMap.set(r.id, r);
+    }
+
+    if (restMap.size === 0) {
+      return {
+        dishes: [],
+        totalMatches: 0,
+        blockedBySafetyCount: 0,
+        blockedReasonsSummary: [],
+      };
+    }
+
+    const dishRows: (typeof dishes.$inferSelect)[] = await db
+      .select()
+      .from(dishes)
+      .where(inArray(dishes.restaurantId, [...restMap.keys()]));
+
+    const dishTokens = extractMeaningfulTokens(query.dishQuery);
+    const hits: DishSearchHit[] = [];
+    let blockedBySafetyCount = 0;
+    const reasonSet = new Set<string>();
+
+    for (const row of dishRows) {
+      const d = mapDishRow(row);
+      const r = restMap.get(d.restaurantId);
+      if (!r) continue;
+
+      if (dishTokens.length > 0) {
+        const hay = `${d.name.toLowerCase()} ${r.cuisine.toLowerCase()}`;
+        if (!dishTokens.every((t) => hay.includes(t))) continue;
+      }
+
+      // Track safety blocks specifically on matching dishes so the agent can explain exact refusals!
+      if (!isDishAllowedForDiet(query.diet, d)) {
+        blockedBySafetyCount += 1;
+        reasonSet.add(`Blocked by your ${query.diet} diet`);
+        continue;
+      }
+      const badAllergens = d.allergens.filter((a) => query.effectiveAllergens.includes(a));
+      if (badAllergens.length > 0) {
+        blockedBySafetyCount += 1;
+        reasonSet.add(`Blocked by allergen: ${badAllergens.join(', ')}`);
+        continue;
+      }
+
+      if (query.maxPrice !== undefined && d.priceInr > query.maxPrice) continue;
+      if (query.minSpice !== undefined && d.spiceLevel < query.minSpice) continue;
+      if (query.maxSpice !== undefined && d.spiceLevel > query.maxSpice) continue;
+
+      const etaMinutes = calculateDishEtaMinutes(
+        d.prepMinutes,
+        { lat: r.lat, lng: r.lng },
+        { lat: query.userLat, lng: query.userLng },
+      );
+      if (query.maxEtaMinutes !== undefined && etaMinutes > query.maxEtaMinutes) continue;
+
+      hits.push({ dish: d, restaurant: r, etaMinutes });
+    }
+
+    hits.sort((a, b) => {
+      if (query.sortBy === 'price') {
+        return a.dish.priceInr - b.dish.priceInr || a.etaMinutes - b.etaMinutes;
+      }
+      if (query.sortBy === 'rating') {
+        return b.dish.rating - a.dish.rating || a.etaMinutes - b.etaMinutes || a.dish.priceInr - b.dish.priceInr;
+      }
+      return a.etaMinutes - b.etaMinutes || b.dish.rating - a.dish.rating || a.dish.priceInr - b.dish.priceInr;
+    });
+
+    return {
+      dishes: hits.slice(0, query.limit),
+      totalMatches: hits.length,
+      blockedBySafetyCount,
+      blockedReasonsSummary: [...reasonSet],
+    };
+  }
 
   async searchRestaurants(query: RestaurantSearchQuery): Promise<{
     readonly results: readonly RestaurantWithMatchingDishes[];
     readonly totalMatches: number;
     readonly exactMatchFound: boolean;
+    readonly restaurantMatchFound: boolean;
+    readonly dishMatchFound: boolean;
+    readonly blockedBySafetyCount: number;
+    readonly closestRestaurants: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly cuisine: string;
+      readonly rating: number;
+    }[];
   }> {
     const db = this.handle.db as any;
     const restConditions = [eq(restaurants.city, query.city)];
@@ -242,17 +403,48 @@ export class PostgresCatalogSearchAdapter implements CatalogSearchPort {
       .from(restaurants)
       .where(and(...restConditions));
 
+    const allOpenInCity = restRows.map(mapRestaurantRow);
     const cuisineLower = query.cuisine?.toLowerCase();
-    const filteredRests = restRows
-      .map(mapRestaurantRow)
-      .filter((r) => {
-        if (cuisineLower && !r.cuisine.toLowerCase().includes(cuisineLower)) return false;
-        if (query.minRating !== undefined && r.rating < query.minRating) return false;
-        return true;
-      });
+    const restQueryLower = query.restaurantQuery?.toLowerCase().trim();
+    const restQueryTokens = restQueryLower
+      ? restQueryLower.split(/\s+/).filter((t) => t.length >= 2 || /^\d+$/.test(t))
+      : [];
+
+    const closestRestaurants = [...allOpenInCity]
+      .sort((a, b) => {
+        if (restQueryTokens.length > 0) {
+          const aScore = restQueryTokens.filter((t) => a.name.toLowerCase().includes(t)).length;
+          const bScore = restQueryTokens.filter((t) => b.name.toLowerCase().includes(t)).length;
+          if (aScore !== bScore) return bScore - aScore;
+        }
+        return b.rating - a.rating;
+      })
+      .slice(0, 5)
+      .map((r) => ({ id: r.id, name: r.name, cuisine: r.cuisine, rating: r.rating }));
+
+    const filteredRests = allOpenInCity.filter((r) => {
+      if (cuisineLower && !r.cuisine.toLowerCase().includes(cuisineLower)) return false;
+      if (query.minRating !== undefined && r.rating < query.minRating) return false;
+      if (restQueryLower) {
+        const nameLower = r.name.toLowerCase();
+        return (
+          nameLower.includes(restQueryLower) ||
+          (restQueryTokens.length > 0 && restQueryTokens.every((t) => nameLower.includes(t)))
+        );
+      }
+      return true;
+    });
 
     if (filteredRests.length === 0) {
-      return { results: [], totalMatches: 0, exactMatchFound: false };
+      return {
+        results: [],
+        totalMatches: 0,
+        exactMatchFound: false,
+        restaurantMatchFound: false,
+        dishMatchFound: false,
+        blockedBySafetyCount: 0,
+        closestRestaurants,
+      };
     }
 
     const restIds = filteredRests.map((r) => r.id);
@@ -269,13 +461,15 @@ export class PostgresCatalogSearchAdapter implements CatalogSearchPort {
       dishesByRest.set(d.restaurantId, list);
     }
 
-    const qLower = query.query?.toLowerCase().trim();
-    const qTokens = qLower
-      ? qLower.split(/\s+/).filter((t) => t.length >= 2 || /^\d+$/.test(t))
-      : [];
+    const dishTokens = extractMeaningfulTokens(query.dishQuery);
+    const genericTokens = extractMeaningfulTokens(query.query);
+    const qLower = genericTokens.length > 0 ? genericTokens.join(' ') : undefined;
 
     const matched: RestaurantWithMatchingDishes[] = [];
     let exactMatchFound = false;
+    let restaurantMatchFound = Boolean(restQueryLower && filteredRests.length > 0);
+    let dishMatchFound = false;
+    let blockedBySafetyCount = 0;
 
     for (const r of filteredRests) {
       const travelMinutes = calculateTravelMinutes(
@@ -285,7 +479,9 @@ export class PostgresCatalogSearchAdapter implements CatalogSearchPort {
 
       const restNameLower = r.name.toLowerCase();
       const restCuisineLower = r.cuisine.toLowerCase();
-      const nameExact = qLower ? restNameLower === qLower : false;
+      const nameExact =
+        (restQueryLower ? restNameLower === restQueryLower : false) ||
+        (qLower ? restNameLower === qLower : false);
       const nameContainsQuery = qLower
         ? restNameLower.includes(qLower) || restCuisineLower.includes(qLower)
         : true;
@@ -294,26 +490,39 @@ export class PostgresCatalogSearchAdapter implements CatalogSearchPort {
       const restDishes = dishesByRest.get(r.id) ?? [];
       const matchingDishes = restDishes
         .filter((d) => {
-          if (!isDishAllowedForDiet(query.diet, d)) return false;
-          if (query.effectiveAllergens.some((a) => d.allergens.includes(a))) return false;
+          const dishLower = d.name.toLowerCase();
+          if (dishTokens.length > 0) {
+            const hay = `${dishLower} ${restCuisineLower}`;
+            if (!dishTokens.every((t) => hay.includes(t))) return false;
+          } else if (qLower && !nameContainsQuery) {
+            const combined = `${dishLower} ${restCuisineLower} ${restNameLower}`;
+            if (!genericTokens.every((t) => combined.includes(t))) return false;
+          }
+
+          if (
+            !isDishAllowedForDiet(query.diet, d) ||
+            query.effectiveAllergens.some((a) => d.allergens.includes(a))
+          ) {
+            blockedBySafetyCount += 1;
+            return false;
+          }
+
           if (query.maxPrice !== undefined && d.priceInr > query.maxPrice) return false;
           if (query.minSpice !== undefined && d.spiceLevel < query.minSpice) return false;
           if (query.maxSpice !== undefined && d.spiceLevel > query.maxSpice) return false;
           const eta = d.prepMinutes + travelMinutes;
           if (query.maxEtaMinutes !== undefined && eta > query.maxEtaMinutes) return false;
-
-          if (qLower && !nameContainsQuery) {
-            const dishLower = d.name.toLowerCase();
-            if (dishLower.includes(qLower)) return true;
-            // Require ALL significant query tokens to match across dish name + cuisine
-            // so "paneer biryani" does NOT falsely match "Paneer Butter Masala" as an exact match!
-            const combined = `${dishLower} ${restCuisineLower} ${restNameLower}`;
-            return qTokens.length > 0 && qTokens.every((tok) => combined.includes(tok));
-          }
+          if (dishTokens.length > 0) dishMatchFound = true;
           return true;
         })
         .map((d) => ({ dish: d, etaMinutes: d.prepMinutes + travelMinutes }))
-        .sort((a, b) => a.etaMinutes - b.etaMinutes || b.dish.rating - a.dish.rating || a.dish.priceInr - b.dish.priceInr);
+        .sort((a, b) =>
+          query.sortBy === 'price'
+            ? a.dish.priceInr - b.dish.priceInr
+            : query.sortBy === 'rating'
+              ? b.dish.rating - a.dish.rating
+              : a.etaMinutes - b.etaMinutes || b.dish.rating - a.dish.rating,
+        );
 
       if (matchingDishes.length === 0) continue;
 
@@ -332,13 +541,21 @@ export class PostgresCatalogSearchAdapter implements CatalogSearchPort {
 
     matched.sort((a, b) => {
       if (a.exactNameMatch !== b.exactNameMatch) return a.exactNameMatch ? -1 : 1;
+      if (query.sortBy === 'rating') return b.restaurant.rating - a.restaurant.rating;
       return a.minEtaMinutes - b.minEtaMinutes || b.restaurant.rating - a.restaurant.rating;
     });
+
+    if (!restQueryLower && matched.length > 0) restaurantMatchFound = true;
+    if (dishTokens.length === 0 && matched.length > 0) dishMatchFound = true;
 
     return {
       results: matched.slice(0, query.limit),
       totalMatches: matched.length,
       exactMatchFound,
+      restaurantMatchFound,
+      dishMatchFound,
+      blockedBySafetyCount,
+      closestRestaurants,
     };
   }
 
@@ -976,13 +1193,29 @@ export class PostgresVaultRepository {
 export class PostgresChatRepository {
   constructor(private readonly handle: DatabaseHandle) {}
 
+  private mapSession(row: any) {
+    return {
+      id: row.id,
+      userId: row.userId,
+      title: row.title,
+      pendingConfirmationId: row.pendingConfirmationId ?? null,
+      pendingHighValueConfirmationId: row.pendingHighValueConfirmationId ?? null,
+      awaitingConfirmationMode: (row.awaitingConfirmationMode ?? 'NONE') as
+        | 'NONE'
+        | 'NORMAL'
+        | 'HIGH_VALUE',
+      lastShownDishes: Array.isArray(row.lastShownDishes) ? row.lastShownDishes : [],
+      updatedAt: row.updatedAt,
+    };
+  }
+
   async createSession(userId: string, title = 'New Order Chat') {
     const db = this.handle.db as any;
     const [row] = await db
       .insert(chatSessions)
       .values({ id: randomUUID(), userId, title })
       .returning();
-    return row;
+    return this.mapSession(row);
   }
 
   async getSessionForUser(sessionId: string, userId: string) {
@@ -992,26 +1225,29 @@ export class PostgresChatRepository {
       .from(chatSessions)
       .where(and(eq(chatSessions.id, sessionId), eq(chatSessions.userId, userId)))
       .limit(1);
-    return row ?? null;
+    return row ? this.mapSession(row) : null;
   }
 
   async listSessionsForUser(userId: string, limit = 20) {
     const db = this.handle.db as any;
-    return db
+    const rows = await db
       .select()
       .from(chatSessions)
       .where(eq(chatSessions.userId, userId))
       .orderBy(desc(chatSessions.updatedAt))
       .limit(limit);
+    return rows.map((r: any) => this.mapSession(r));
   }
 
-  async updatePendingConfirmations(
+  async updateSessionState(
     sessionId: string,
-    patch: {
-      title?: string;
-      pendingConfirmationId?: string | null;
-      pendingHighValueConfirmationId?: string | null;
-    },
+    patch: Partial<{
+      title: string;
+      pendingConfirmationId: string | null;
+      pendingHighValueConfirmationId: string | null;
+      awaitingConfirmationMode: 'NONE' | 'NORMAL' | 'HIGH_VALUE';
+      lastShownDishes: readonly unknown[];
+    }>,
   ) {
     const db = this.handle.db as any;
     await db
@@ -1024,26 +1260,22 @@ export class PostgresChatRepository {
     sessionId: string;
     role: 'user' | 'assistant';
     content: string;
-    toolTrace?: unknown[];
-    guardrailEvents?: unknown[];
+    toolTrace?: readonly unknown[];
+    guardrailEvents?: readonly unknown[];
   }) {
     const db = this.handle.db as any;
-    const [row] = await db
-      .insert(chatMessages)
-      .values({
-        id: randomUUID(),
-        sessionId: params.sessionId,
-        role: params.role,
-        content: params.content,
-        toolTrace: params.toolTrace ?? [],
-        guardrailEvents: params.guardrailEvents ?? [],
-      })
-      .returning();
+    await db.insert(chatMessages).values({
+      id: randomUUID(),
+      sessionId: params.sessionId,
+      role: params.role,
+      content: params.content,
+      toolTrace: [...(params.toolTrace ?? [])],
+      guardrailEvents: [...(params.guardrailEvents ?? [])],
+    });
     await db
       .update(chatSessions)
       .set({ updatedAt: new Date() })
       .where(eq(chatSessions.id, params.sessionId));
-    return row;
   }
 
   async listMessages(sessionId: string, limit = 100) {

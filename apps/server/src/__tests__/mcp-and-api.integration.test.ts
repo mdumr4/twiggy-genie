@@ -75,7 +75,7 @@ describe('Twiggy Genie Full-Stack Integration (Postgres + Vault + MCP SDK v2)', 
     await bundle?.close();
   });
 
-  it('exposes all 11 MCP tools with both inputSchema and outputSchema via MCP SDK v2', async () => {
+  it('exposes all 12 MCP tools (including search_dishes) with both inputSchema and outputSchema via MCP SDK v2', async () => {
     const token = await mintEvalToken({ diet: 'veg', allergens: ['peanut'] }); // omits city -> defaults Bengaluru!
     await withMcpClient(token, async (client) => {
       const listed = await client.listTools();
@@ -87,6 +87,7 @@ describe('Twiggy Genie Full-Stack Integration (Postgres + Vault + MCP SDK v2)', 
         'get_user_context',
         'place_order',
         'preview_order',
+        'search_dishes',
         'search_restaurants',
         'set_cart_constraints',
         'track_order',
@@ -115,16 +116,16 @@ describe('Twiggy Genie Full-Stack Integration (Postgres + Vault + MCP SDK v2)', 
         arguments: { max_total_inr: 300, max_eta_minutes: 30 },
       });
 
-      // Search spicy veg peanut-free <=300, <=30m in Bengaluru
-      const searchRes = await client.callTool({
-        name: 'search_restaurants',
-        arguments: { min_spice: 4, max_price: 300, max_eta_minutes: 30 },
+      // Search spicy veg peanut-free <=300, <=30m directly in 1 call via search_dishes!
+      const dishRes = await client.callTool({
+        name: 'search_dishes',
+        arguments: { min_spice: 4, max_price: 300, max_eta_minutes: 30, sort_by: 'eta' },
       });
-      expect(searchRes.isError).toBeFalsy();
-      const searchData = parseToolResult(searchRes);
-      expect(searchData.restaurants.length).toBeGreaterThan(0);
+      expect(dishRes.isError).toBeFalsy();
+      const dishData = parseToolResult(dishRes);
+      expect(dishData.dishes.length).toBeGreaterThan(0);
 
-      const firstDish = searchData.restaurants[0].matchingDishes[0];
+      const firstDish = dishData.dishes[0];
       expect(firstDish.priceInr).toBeLessThanOrEqual(300);
       expect(firstDish.etaMinutes).toBeLessThanOrEqual(30);
       expect(firstDish.vegType).toBe('veg');
@@ -154,17 +155,17 @@ describe('Twiggy Genie Full-Stack Integration (Postgres + Vault + MCP SDK v2)', 
       expect(placeRes.isError).toBeFalsy();
       const placed = parseToolResult(placeRes);
       expect(placed.status).toBe('PLACED');
-      expect(placed.idempotentReplay).toBe(false);
 
-      // Idempotent replay with same confirmation_id returns SAME orderId!
+      // Replaying an already-consumed confirmation_id MUST FAIL CLOSED with CONFIRMATION_ALREADY_USED
+      // while surfacing existingOrderId so an agent knows not to reorder!
       const replayRes = await client.callTool({
         name: 'place_order',
         arguments: { confirmation_id: preview.confirmationId },
       });
-      expect(replayRes.isError).toBeFalsy();
-      const replayed = parseToolResult(replayRes);
-      expect(replayed.idempotentReplay).toBe(true);
-      expect(replayed.orderId).toBe(placed.orderId);
+      expect(replayRes.isError).toBe(true);
+      const replayErr = parseToolResult(replayRes);
+      expect(replayErr.error_code).toBe('CONFIRMATION_ALREADY_USED');
+      expect(replayErr.details.existingOrderId).toBe(placed.orderId);
 
       // Track & Cancel inside 120s window
       const trackRes = await client.callTool({
@@ -344,6 +345,47 @@ describe('Twiggy Genie Full-Stack Integration (Postgres + Vault + MCP SDK v2)', 
       expect(writeDenied.isError).toBe(true);
       expect(parseToolResult(writeDenied).error_code).toBe('SCOPE_DENIED');
     });
+
+    // CRITICAL SECURITY CHECK: browse MCP token MUST be blocked (403) on REST mutations, Vault & Profile!
+    const restPrivEscVault = await bundle.app.request('/api/vault/tokens', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${browseToken.token}`,
+      },
+      body: JSON.stringify({ label: 'Escalated Full', preset: 'full' }),
+    });
+    expect(restPrivEscVault.status).toBe(403);
+
+    const restProfileHijack = await bundle.app.request('/api/profile', {
+      method: 'PATCH',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${browseToken.token}`,
+      },
+      body: JSON.stringify({ allergens: [], address: '221B Baker Street' }),
+    });
+    expect(restProfileHijack.status).toBe(403);
+
+    const restCartWriteDenied = await bundle.app.request('/api/cart/items', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${browseToken.token}`,
+      },
+      body: JSON.stringify({ dishId: 'D0001', quantity: 1 }),
+    });
+    expect(restCartWriteDenied.status).toBe(403);
+
+    const restOrderPlaceDenied = await bundle.app.request('/api/orders', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${browseToken.token}`,
+      },
+      body: JSON.stringify({ confirmationId: 'conf_fake' }),
+    });
+    expect(restOrderPlaceDenied.status).toBe(403);
 
     // Revoke token immediately -> next /mcp call fails with 401!
     const revokeRes = await bundle.app.request(`/api/vault/tokens/${browseToken.tokenId}`, {

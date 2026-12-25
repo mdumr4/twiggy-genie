@@ -43,9 +43,13 @@ CREATE TABLE IF NOT EXISTS chat_sessions (
   title VARCHAR(160) NOT NULL DEFAULT 'New Order Chat',
   pending_confirmation_id VARCHAR(64),
   pending_high_value_confirmation_id VARCHAR(64),
+  awaiting_confirmation_mode VARCHAR(24) NOT NULL DEFAULT 'NONE',
+  last_shown_dishes JSONB NOT NULL DEFAULT '[]'::jsonb,
   created_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
   updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
 );
+ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS awaiting_confirmation_mode VARCHAR(24) NOT NULL DEFAULT 'NONE';
+ALTER TABLE chat_sessions ADD COLUMN IF NOT EXISTS last_shown_dishes JSONB NOT NULL DEFAULT '[]'::jsonb;
 CREATE INDEX IF NOT EXISTS idx_chat_sessions_user_updated ON chat_sessions(user_id, updated_at DESC);
 
 CREATE TABLE IF NOT EXISTS chat_messages (
