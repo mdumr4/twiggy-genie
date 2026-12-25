@@ -76,7 +76,7 @@ const DISHES: Dish[] = [
 describe('Two-Phase Confirmation, High-Value >₹2,000 Step-Up, Idempotency & Cancellation', () => {
   it('places multi-restaurant orders cleanly, rejects tampered/expired/foreign tokens, and replays idempotently', async () => {
     const catalog = new InMemoryCatalog([REST_1, REST_2], DISHES);
-    const store = new InMemoryCommerceStore();
+    const store = new InMemoryCommerceStore(catalog);
     const clock = new FakeClock();
     const ids = new FakeIdGenerator();
     const bus = new FakeEventBus();
@@ -152,7 +152,7 @@ describe('Two-Phase Confirmation, High-Value >₹2,000 Step-Up, Idempotency & Ca
 
   it('enforces true two-token step-up for orders above ₹2,000', async () => {
     const catalog = new InMemoryCatalog([REST_1], DISHES);
-    const store = new InMemoryCommerceStore();
+    const store = new InMemoryCommerceStore(catalog);
     const clock = new FakeClock();
     const ids = new FakeIdGenerator();
     const bus = new FakeEventBus();
@@ -196,7 +196,7 @@ describe('Two-Phase Confirmation, High-Value >₹2,000 Step-Up, Idempotency & Ca
 
   it('allows cancel in PLACED/ACCEPTED and rejects once PREPARING', async () => {
     const catalog = new InMemoryCatalog([REST_1], DISHES);
-    const store = new InMemoryCommerceStore();
+    const store = new InMemoryCommerceStore(catalog);
     const clock = new FakeClock();
     const ids = new FakeIdGenerator();
     const bus = new FakeEventBus();

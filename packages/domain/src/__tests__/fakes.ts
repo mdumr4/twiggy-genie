@@ -212,6 +212,8 @@ export class InMemoryCommerceStore
   private readonly confirmations = new Map<string, OrderConfirmation>();
   private readonly orders = new Map<string, Order>();
 
+  constructor(private readonly catalogRef?: CatalogSearchPort) {}
+
   async getOrCreateCart(userId: string): Promise<Cart> {
     let cart = this.carts.get(userId);
     if (!cart) {
@@ -286,6 +288,10 @@ export class InMemoryCommerceStore
   async runOrderPlacementTx<T>(fn: (tx: OrderPlacementTxContext) => Promise<T>): Promise<T> {
     const tx: OrderPlacementTxContext = {
       getLockedCart: (userId) => this.getOrCreateCart(userId),
+      getDishesByIds: (ids) =>
+        this.catalogRef ? this.catalogRef.getDishesByIds(ids) : Promise.resolve(new Map()),
+      getRestaurantsByIds: (ids) =>
+        this.catalogRef ? this.catalogRef.getRestaurantsByIds(ids) : Promise.resolve(new Map()),
       getConfirmationById: (id) => this.getConfirmationById(id),
       getOrderById: async (id) => this.orders.get(id) ?? null,
       consumeConfirmationAndCreateOrder: async ({

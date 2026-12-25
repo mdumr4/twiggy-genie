@@ -53,10 +53,12 @@ export interface CartView {
   readonly requiresHighValueReconfirmation: boolean;
 }
 
+export type CatalogReadSubset = Pick<CatalogSearchPort, 'getDishesByIds' | 'getRestaurantsByIds'>;
+
 export async function buildCartView(
   user: UserProfile,
   cart: Cart,
-  catalog: CatalogSearchPort,
+  catalog: CatalogReadSubset,
 ): Promise<{
   readonly view: CartView;
   readonly dishesById: ReadonlyMap<string, Dish>;

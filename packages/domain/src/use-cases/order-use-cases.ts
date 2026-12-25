@@ -27,7 +27,7 @@ import type {
   OrderRepository,
 } from '../ports/repositories.js';
 import { computeCartHash } from '../value-objects/cart-hash.js';
-import { buildCartView, type CartView } from './cart-use-cases.js';
+import { buildCartView, type CatalogReadSubset, type CartView } from './cart-use-cases.js';
 
 export interface PreviewOrderOutput {
   readonly confirmationId: string;
@@ -73,7 +73,7 @@ export interface TrackOrderOutput {
 async function validateFullCartForCheckout(
   user: UserProfile,
   cart: Cart,
-  catalog: CatalogSearchPort,
+  catalog: CatalogReadSubset,
 ): Promise<
   | { readonly ok: true; readonly view: CartView; readonly items: readonly OrderItemSnapshot[]; readonly cartHash: string }
   | { readonly ok: false; readonly violations: readonly GuardrailViolation[] }
@@ -340,8 +340,11 @@ export class PlaceOrderUseCase {
         };
       }
 
-      // Re-validate full cart & all 7 guardrails inside the transaction
-      const validation = await validateFullCartForCheckout(user, lockedCart, this.catalog);
+      // Re-validate full cart & all 7 guardrails inside the SAME transaction connection
+      const validation = await validateFullCartForCheckout(user, lockedCart, {
+        getDishesByIds: (ids) => tx.getDishesByIds(ids),
+        getRestaurantsByIds: (ids) => tx.getRestaurantsByIds(ids),
+      });
       if (!validation.ok) {
         const primary = validation.violations[0]!;
         return {

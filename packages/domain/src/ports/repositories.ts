@@ -90,6 +90,8 @@ export interface ConfirmationRepository {
 
 export interface OrderPlacementTxContext {
   getLockedCart(userId: string): Promise<Cart>;
+  getDishesByIds(dishIds: readonly string[]): Promise<ReadonlyMap<string, Dish>>;
+  getRestaurantsByIds(restaurantIds: readonly string[]): Promise<ReadonlyMap<string, Restaurant>>;
   getConfirmationById(confirmationId: string): Promise<OrderConfirmation | null>;
   getOrderById(orderId: string): Promise<Order | null>;
   consumeConfirmationAndCreateOrder(params: {
