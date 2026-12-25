@@ -1,6 +1,15 @@
-import 'dotenv/config';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import dotenv from 'dotenv';
+
+for (const candidate of [
+  resolve(process.cwd(), '.env'),
+  resolve(process.cwd(), '../.env'),
+]) {
+  if (existsSync(candidate)) {
+    dotenv.config({ path: candidate, override: false });
+  }
+}
 
 interface SampleIntent {
   id: number;
