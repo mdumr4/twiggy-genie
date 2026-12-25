@@ -1,25 +1,103 @@
 @import "tailwindcss";
 
 :root {
-  --bg-canvas: #faf8f4;
-  --bg-surface: #ffffff;
-  --bg-subtle: #f3efe7;
-  --ink-primary: #171614;
-  --ink-secondary: #5c574f;
-  --accent-saffron: #e85d2a;
-  --accent-saffron-hover: #cf4c1c;
-  --safe-emerald: #147a4d;
-  --shield-amber: #c26d0a;
-  --border-warm: #e6dfd3;
+  /* ==========================================================================
+     Twiggy Genie — Warm Culinary Editorial Design System (OKLCH)
+     Design Read: Variance 6 / Motion 5 / Density 6 / Asset Fidelity 7 / Complexity 6
+     ========================================================================== */
+
+  /* Canvas & Surfaces */
+  --canvas:          oklch(97.0% 0.008 75);   /* Soft warm alabaster */
+  --surface-1:       oklch(99.7% 0.002 75);   /* Crisp porcelain */
+  --surface-2:       oklch(94.8% 0.012 72);   /* Warm linen inset */
+  --surface-3:       oklch(91.5% 0.014 70);   /* Subtle stone hover */
+  --surface-header:  oklch(19.5% 0.022 42);   /* Roasted espresso header & primary dark */
+  --surface-header-2:oklch(25.5% 0.022 44);   /* Elevated espresso surface */
+
+  /* Borders */
+  --border-subtle:   oklch(89.8% 0.014 72);
+  --border-strong:   oklch(82.5% 0.018 68);
+
+  /* Ink / Typography */
+  --ink-primary:     oklch(20.5% 0.019 46);   /* Deep espresso ink */
+  --ink-secondary:   oklch(45.5% 0.016 55);   /* Warm taupe */
+  --ink-muted:       oklch(60.0% 0.014 60);   /* Soft stone */
+
+  /* Signature Accent — Warm Terracotta / Smoked Saffron */
+  --accent:          oklch(57.5% 0.165 36);
+  --accent-hover:    oklch(51.0% 0.175 36);
+  --accent-soft:     oklch(95.2% 0.028 42);
+  --accent-border:   oklch(85.0% 0.065 40);
+
+  /* Semantic — Cardamom Sage, Warm Honey Amber, Chili Crimson */
+  --sage:            oklch(46.5% 0.102 152);
+  --sage-hover:      oklch(40.5% 0.108 152);
+  --sage-soft:       oklch(94.8% 0.024 152);
+  --sage-border:     oklch(84.0% 0.055 152);
+
+  --amber:           oklch(60.0% 0.145 68);
+  --amber-soft:      oklch(95.8% 0.030 74);
+  --amber-border:    oklch(86.0% 0.065 72);
+
+  --crimson:         oklch(52.0% 0.180 24);
+  --crimson-soft:    oklch(95.8% 0.028 24);
+  --crimson-border:  oklch(86.0% 0.065 24);
+
+  /* Typography */
+  --font-display:    'Iowan Old Style', 'Palatino Linotype', 'Book Antiqua', Georgia, serif;
+  --font-sans:       'Plus Jakarta Sans', 'Segoe UI', system-ui, -apple-system, sans-serif;
+  --font-mono:       'JetBrains Mono', ui-monospace, SFMono-Regular, Menlo, monospace;
+
+  /* Motion */
+  --ease-out-expo:   cubic-bezier(0.16, 1, 0.3, 1);
+  --shadow-card:     0 1px 2px oklch(20% 0.02 45 / 0.04), 0 8px 24px -12px oklch(20% 0.02 45 / 0.08);
+  --shadow-float:    0 4px 12px -2px oklch(20% 0.02 45 / 0.08), 0 18px 40px -16px oklch(20% 0.02 45 / 0.14);
 }
 
-body {
-  background: var(--bg-canvas);
+html, body {
+  background: var(--canvas);
   color: var(--ink-primary);
-  font-family: var(--font-jakarta), system-ui, -apple-system, sans-serif;
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+.font-display {
+  font-family: var(--font-display);
+  letter-spacing: -0.02em;
 }
 
 code, pre, .font-mono {
-  font-family: var(--font-mono), ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-family: var(--font-mono);
+}
+
+.surface-card {
+  background: var(--surface-1);
+  border: 1px solid var(--border-subtle);
+  box-shadow: var(--shadow-card);
+}
+
+.hearth-glow {
+  background:
+    radial-gradient(60% 50% at 50% 0%, oklch(93.5% 0.045 48 / 0.55) 0%, transparent 72%),
+    radial-gradient(45% 40% at 85% 15%, oklch(94.5% 0.030 145 / 0.30) 0%, transparent 70%);
+}
+
+/* Subtle warm scrollbars */
+.soft-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.soft-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.soft-scroll::-webkit-scrollbar-thumb {
+  background: oklch(84% 0.016 70);
+  border-radius: 999px;
+}
+
+.soft-scroll::-webkit-scrollbar-thumb:hover {
+  background: oklch(72% 0.020 65);
 }

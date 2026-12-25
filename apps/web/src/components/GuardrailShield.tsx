@@ -5,6 +5,7 @@ import type { GuardrailEvent } from '@/lib/api';
 
 const LABEL_MAP: Record<string, { title: string; tone: 'amber' | 'red' | 'emerald' }> = {
   ALLERGEN_VIOLATION: { title: 'Allergen Blocked in Code', tone: 'red' },
+  SAFETY_FILTER_BLOCKED: { title: 'Safety Filter Enforced in Code', tone: 'red' },
   DIET_VIOLATION: { title: 'Diet Guardrail Enforced', tone: 'red' },
   RESTAURANT_CLOSED: { title: 'Closed Restaurant Blocked', tone: 'amber' },
   CROSS_CITY_DELIVERY_UNAVAILABLE: { title: 'Same-City Guardrail Enforced', tone: 'amber' },
@@ -20,7 +21,7 @@ export function GuardrailShield({ events }: { events: GuardrailEvent[] }) {
   if (!events || events.length === 0) return null;
 
   return (
-    <div className="mt-2 space-y-1.5">
+    <div className="mt-2.5 space-y-1.5">
       {events.map((ev, idx) => {
         const meta = LABEL_MAP[ev.code] ?? {
           title: `Guardrail: ${ev.code}`,
@@ -28,10 +29,10 @@ export function GuardrailShield({ events }: { events: GuardrailEvent[] }) {
         };
         const style =
           meta.tone === 'red'
-            ? 'border-red-200 bg-red-50/90 text-red-900'
+            ? 'border-[var(--crimson-border)] bg-[var(--crimson-soft)] text-[var(--crimson)]'
             : meta.tone === 'emerald'
-              ? 'border-emerald-200 bg-emerald-50/90 text-emerald-900'
-              : 'border-amber-200 bg-amber-50/90 text-amber-950';
+              ? 'border-[var(--sage-border)] bg-[var(--sage-soft)] text-[var(--sage)]'
+              : 'border-[var(--amber-border)] bg-[var(--amber-soft)] text-[var(--ink-primary)]';
 
         return (
           <div
@@ -39,9 +40,9 @@ export function GuardrailShield({ events }: { events: GuardrailEvent[] }) {
             className={`flex items-start gap-2 rounded-xl border px-3 py-2 text-xs ${style}`}
           >
             {meta.tone === 'emerald' ? (
-              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-emerald-700" />
+              <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[var(--sage)]" />
             ) : (
-              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-amber-700" />
+              <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[var(--accent)]" />
             )}
             <div className="min-w-0">
               <div className="flex flex-wrap items-center gap-1.5 font-semibold">

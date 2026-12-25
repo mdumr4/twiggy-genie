@@ -45,7 +45,6 @@ export function OrderTracker({
     const token = getStoredToken();
     const url = `${API_BASE}/api/orders/${order.id}/stream`;
 
-    // Use fetch-based SSE reader so Authorization Bearer header works cross-origin cleanly
     const controller = new AbortController();
     (async () => {
       try {
@@ -93,42 +92,42 @@ export function OrderTracker({
   const isTerminal = liveStatus === 'DELIVERED' || liveStatus === 'CANCELLED';
 
   return (
-    <div className="rounded-2xl border border-[#e6dfd3] bg-white p-4 shadow-xs">
+    <div className="surface-card rounded-[24px] p-4">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-emerald-50 text-emerald-700">
+        <div className="flex items-center gap-2.5">
+          <div className="flex h-8 w-8 items-center justify-center rounded-xl bg-[var(--sage-soft)] text-[var(--sage)]">
             <Package className="h-4 w-4" />
           </div>
           <div>
             <div className="flex items-center gap-1.5">
-              <span className="font-mono text-xs font-bold text-[#171614]">{order.id}</span>
+              <span className="font-mono text-xs font-bold text-[var(--ink-primary)]">{order.id}</span>
               <span
                 className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
                   liveStatus === 'CANCELLED'
-                    ? 'bg-red-100 text-red-800'
+                    ? 'bg-[var(--crimson-soft)] text-[var(--crimson)]'
                     : liveStatus === 'DELIVERED'
-                      ? 'bg-emerald-100 text-emerald-800'
-                      : 'bg-amber-100 text-amber-900'
+                      ? 'bg-[var(--sage-soft)] text-[var(--sage)]'
+                      : 'bg-[var(--amber-soft)] text-[var(--amber)]'
                 }`}
               >
                 {LABELS[liveStatus] ?? liveStatus}
               </span>
             </div>
-            <p className="text-[11px] text-[#5c574f]">
+            <p className="text-[11px] text-[var(--ink-secondary)]">
               ₹{order.totalInr} · {order.items.length} item{order.items.length === 1 ? '' : 's'}
             </p>
           </div>
         </div>
         {!isTerminal && (
-          <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-700">
-            <span className="h-2 w-2 animate-pulse rounded-full bg-emerald-500" />
+          <span className="inline-flex items-center gap-1 text-[10px] font-semibold text-[var(--sage)]">
+            <span className="h-2 w-2 animate-pulse rounded-full bg-[var(--sage)]" />
             Live SSE
           </span>
         )}
       </div>
 
       {liveStatus === 'CANCELLED' ? (
-        <div className="mt-3 flex items-center gap-2 rounded-xl bg-red-50 px-3 py-2 text-xs text-red-800">
+        <div className="mt-3 flex items-center gap-2 rounded-xl border border-[var(--crimson-border)] bg-[var(--crimson-soft)] px-3 py-2 text-xs text-[var(--crimson)]">
           <XCircle className="h-4 w-4 shrink-0" />
           <span>This order was cancelled within the cancellation window.</span>
         </div>
@@ -142,13 +141,13 @@ export function OrderTracker({
                   <div
                     className={`flex h-6 w-6 items-center justify-center rounded-full text-[10px] font-bold transition ${
                       reached
-                        ? 'bg-[#147a4d] text-white'
-                        : 'border border-[#dfd6c8] bg-[#faf8f4] text-[#9b9488]'
+                        ? 'bg-[var(--sage)] text-white'
+                        : 'border border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--ink-muted)]'
                     }`}
                   >
                     {reached ? <Check className="h-3.5 w-3.5" /> : idx + 1}
                   </div>
-                  <span className="text-center text-[9px] font-medium text-[#5c574f]">
+                  <span className="text-center text-[9px] font-medium text-[var(--ink-secondary)]">
                     {LABELS[stage]}
                   </span>
                 </div>
@@ -159,12 +158,12 @@ export function OrderTracker({
       )}
 
       {!isTerminal && (
-        <div className="mt-3 flex items-center gap-2 pt-2 border-t border-[#eee7db]">
+        <div className="mt-3 flex items-center gap-2 border-t border-[var(--border-subtle)] pt-2.5">
           {canCancel && (
             <button
               type="button"
               onClick={() => onCancel(order.id)}
-              className="flex-1 rounded-xl border border-red-200 bg-red-50 px-3 py-1.5 text-[11px] font-semibold text-red-800 hover:bg-red-100"
+              className="flex-1 rounded-xl border border-[var(--crimson-border)] bg-[var(--crimson-soft)] px-3 py-1.5 text-[11px] font-semibold text-[var(--crimson)] transition hover:opacity-90"
             >
               Cancel Order
             </button>
@@ -172,10 +171,10 @@ export function OrderTracker({
           <button
             type="button"
             onClick={() => onAdvance(order.id)}
-            className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[#dfd6c8] bg-[#faf8f4] px-3 py-1.5 text-[11px] font-semibold text-[#171614] hover:bg-[#f3efe7]"
+            className="inline-flex flex-1 items-center justify-center gap-1 rounded-xl border border-[var(--border-strong)] bg-[var(--surface-2)] px-3 py-1.5 text-[11px] font-semibold text-[var(--ink-primary)] transition hover:bg-[var(--surface-3)]"
             title="Advance order status immediately for live demo"
           >
-            <FastForward className="h-3.5 w-3.5 text-[#e85d2a]" />
+            <FastForward className="h-3.5 w-3.5 text-[var(--accent)]" />
             Advance Stage
           </button>
         </div>

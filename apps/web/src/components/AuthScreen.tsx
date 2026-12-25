@@ -1,6 +1,6 @@
 'use client';
 
-import { Sparkles } from 'lucide-react';
+import { UtensilsCrossed } from 'lucide-react';
 import { useState } from 'react';
 import { apiFetch, setStoredToken, type UserProfile } from '@/lib/api';
 
@@ -15,7 +15,11 @@ const CITIES: UserProfile['city'][] = [
 
 const ALLERGENS = ['dairy', 'egg', 'gluten', 'peanut', 'shellfish', 'soy', 'tree_nut'];
 
-export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserProfile) => Promise<void> }) {
+export function AuthScreen({
+  onAuthenticated,
+}: {
+  onAuthenticated: (user: UserProfile) => Promise<void>;
+}) {
   const [authMode, setAuthMode] = useState<'login' | 'signup'>('signup');
   const [authErr, setAuthErr] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -64,26 +68,30 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
   }
 
   return (
-    <div className="flex min-h-screen items-center justify-center px-4 py-10">
-      <div className="w-full max-w-md rounded-3xl border border-[#e6dfd3] bg-white p-7 shadow-sm">
-        <div className="flex items-center gap-2.5">
-          <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#e85d2a] text-white">
-            <Sparkles className="h-5 w-5" />
+    <div className="hearth-glow flex min-h-dvh items-center justify-center bg-[var(--canvas)] px-4 py-10">
+      <div className="surface-card w-full max-w-md rounded-[28px] p-7">
+        <div className="flex items-center gap-3">
+          <div className="flex h-11 w-11 items-center justify-center rounded-2xl bg-[var(--surface-header)] text-[#ffab86] shadow-xs">
+            <UtensilsCrossed className="h-5 w-5" />
           </div>
           <div>
-            <h1 className="text-lg font-bold tracking-tight text-[#171614]">Twiggy Genie</h1>
-            <p className="text-xs text-[#5c574f]">
-              Safe AI food ordering across 6 Indian cities · MCP v2 Native
+            <h1 className="font-display text-xl font-semibold tracking-tight text-[var(--ink-primary)]">
+              Twiggy Genie
+            </h1>
+            <p className="text-xs text-[var(--ink-secondary)]">
+              Personal Culinary Concierge · 6 Indian Cities · MCP v2
             </p>
           </div>
         </div>
 
-        <div className="mt-5 grid grid-cols-2 rounded-xl bg-[#f3efe7] p-1 text-xs font-semibold">
+        <div className="mt-6 grid grid-cols-2 rounded-xl bg-[var(--surface-2)] p-1 text-xs font-semibold">
           <button
             type="button"
             onClick={() => setAuthMode('signup')}
             className={`rounded-lg py-2 transition ${
-              authMode === 'signup' ? 'bg-white text-[#171614] shadow-2xs' : 'text-[#5c574f]'
+              authMode === 'signup'
+                ? 'bg-[var(--surface-1)] text-[var(--ink-primary)] shadow-2xs'
+                : 'text-[var(--ink-secondary)]'
             }`}
           >
             Create Account
@@ -92,7 +100,9 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
             type="button"
             onClick={() => setAuthMode('login')}
             className={`rounded-lg py-2 transition ${
-              authMode === 'login' ? 'bg-white text-[#171614] shadow-2xs' : 'text-[#5c574f]'
+              authMode === 'login'
+                ? 'bg-[var(--surface-1)] text-[var(--ink-primary)] shadow-2xs'
+                : 'text-[var(--ink-secondary)]'
             }`}
           >
             Sign In
@@ -102,31 +112,31 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
         <form onSubmit={handleSubmit} className="mt-4 space-y-3 text-xs">
           {authMode === 'signup' && (
             <div>
-              <label className="font-semibold text-[#5c574f]">Full Name</label>
+              <label className="font-semibold text-[var(--ink-secondary)]">Full Name</label>
               <input
                 required
                 value={name}
                 onChange={(e) => setName(e.target.value)}
                 placeholder="Aarav Sharma"
-                className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-3 py-2"
+                className="mt-1 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
               />
             </div>
           )}
 
           <div>
-            <label className="font-semibold text-[#5c574f]">Email</label>
+            <label className="font-semibold text-[var(--ink-secondary)]">Email</label>
             <input
               required
               type="email"
               value={email}
               onChange={(e) => setEmail(e.target.value)}
               placeholder="aarav@example.com"
-              className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-3 py-2"
+              className="mt-1 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
             />
           </div>
 
           <div>
-            <label className="font-semibold text-[#5c574f]">Password</label>
+            <label className="font-semibold text-[var(--ink-secondary)]">Password</label>
             <input
               required
               type="password"
@@ -134,7 +144,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
               value={password}
               onChange={(e) => setPassword(e.target.value)}
               placeholder="Min 6 characters"
-              className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-3 py-2"
+              className="mt-1 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
             />
           </div>
 
@@ -142,11 +152,11 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
             <>
               <div className="grid grid-cols-2 gap-2.5">
                 <div>
-                  <label className="font-semibold text-[#5c574f]">City</label>
+                  <label className="font-semibold text-[var(--ink-secondary)]">City</label>
                   <select
                     value={city}
                     onChange={(e) => setCity(e.target.value as UserProfile['city'])}
-                    className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-2.5 py-2"
+                    className="mt-1 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] px-2.5 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
                   >
                     {CITIES.map((c) => (
                       <option key={c} value={c}>
@@ -156,11 +166,11 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
                   </select>
                 </div>
                 <div>
-                  <label className="font-semibold text-[#5c574f]">Diet</label>
+                  <label className="font-semibold text-[var(--ink-secondary)]">Diet</label>
                   <select
                     value={diet}
                     onChange={(e) => setDiet(e.target.value as UserProfile['diet'])}
-                    className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-2.5 py-2"
+                    className="mt-1 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] px-2.5 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
                   >
                     <option value="veg">Vegetarian</option>
                     <option value="jain">Jain</option>
@@ -171,18 +181,20 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
               </div>
 
               <div>
-                <label className="font-semibold text-[#5c574f]">Default Budget (₹)</label>
+                <label className="font-semibold text-[var(--ink-secondary)]">
+                  Default Budget (₹)
+                </label>
                 <input
                   type="number"
                   min={100}
                   value={budget}
                   onChange={(e) => setBudget(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-3 py-2"
+                  className="mt-1 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
                 />
               </div>
 
               <div>
-                <label className="font-semibold text-[#5c574f]">
+                <label className="font-semibold text-[var(--ink-secondary)]">
                   Allergens (Hard-Blocked in Code)
                 </label>
                 <div className="mt-1.5 flex flex-wrap gap-1.5">
@@ -197,13 +209,13 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
                             prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a],
                           )
                         }
-                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
+                        className={`rounded-full border px-2.5 py-1 text-[11px] font-medium transition ${
                           active
-                            ? 'border-red-300 bg-red-100 text-red-900'
-                            : 'border-[#dfd6c8] bg-[#faf8f4] text-[#5c574f]'
+                            ? 'border-[var(--crimson-border)] bg-[var(--crimson-soft)] text-[var(--crimson)]'
+                            : 'border-[var(--border-strong)] bg-[var(--surface-2)] text-[var(--ink-secondary)]'
                         }`}
                       >
-                        {active ? `🚫 ${a}` : a}
+                        {active ? `No ${a}` : a}
                       </button>
                     );
                   })}
@@ -213,7 +225,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
           )}
 
           {authErr && (
-            <p className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
+            <p className="rounded-xl border border-[var(--crimson-border)] bg-[var(--crimson-soft)] px-3 py-2 text-xs font-medium text-[var(--crimson)]">
               {authErr}
             </p>
           )}
@@ -221,7 +233,7 @@ export function AuthScreen({ onAuthenticated }: { onAuthenticated: (user: UserPr
           <button
             type="submit"
             disabled={submitting}
-            className="w-full rounded-xl bg-[#e85d2a] py-2.5 text-xs font-semibold text-white transition hover:bg-[#cf4c1c] disabled:opacity-50"
+            className="w-full rounded-xl bg-[var(--accent)] py-2.5 text-xs font-semibold text-white shadow-xs transition duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-50"
           >
             {submitting
               ? 'Please wait...'
