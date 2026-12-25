@@ -218,9 +218,11 @@ export class GenieAgentService {
       const aiTools: Record<string, CoreTool> = {};
       for (const mcpTool of listed.tools) {
         const toolName = mcpTool.name;
+        const cleanSchema: Record<string, unknown> = { ...(mcpTool.inputSchema as Record<string, unknown>) };
+        delete cleanSchema.$schema;
         aiTools[toolName] = {
           description: mcpTool.description ?? toolName,
-          parameters: jsonSchema(mcpTool.inputSchema as any),
+          parameters: jsonSchema(cleanSchema as any),
           execute: async (args: Record<string, unknown>) => {
             const tStart = Date.now();
             emit({ type: 'tool_call', toolName, args });

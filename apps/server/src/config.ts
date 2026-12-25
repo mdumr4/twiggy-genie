@@ -72,7 +72,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     googleApiKey: env.GOOGLE_GENERATIVE_AI_API_KEY?.trim() || env.GEMINI_API_KEY?.trim() || undefined,
     geminiModel: env.GEMINI_MODEL?.trim() || 'gemini-2.5-flash',
     groqApiKey: env.GROQ_API_KEY?.trim() || undefined,
-    groqModel: env.GROQ_MODEL?.trim() || 'llama-3.3-70b-versatile',
+    groqModel: env.GROQ_MODEL?.trim() || 'openai/gpt-oss-120b',
     openAiCompatBaseUrl: env.OPENAI_COMPAT_BASE_URL?.trim() || undefined,
     openAiCompatApiKey: env.OPENAI_COMPAT_API_KEY?.trim() || undefined,
     openAiCompatModel: env.OPENAI_COMPAT_MODEL?.trim() || undefined,
