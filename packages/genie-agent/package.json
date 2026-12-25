@@ -1,0 +1,33 @@
+{
+  "name": "@twiggy/genie-agent",
+  "version": "1.2.0",
+  "private": true,
+  "type": "module",
+  "main": "./dist/index.js",
+  "types": "./dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js"
+    }
+  },
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@ai-sdk/google": "^1.2.15",
+    "@ai-sdk/groq": "^1.2.8",
+    "@ai-sdk/openai": "^1.3.22",
+    "@modelcontextprotocol/client": "^2.0.0",
+    "@twiggy/domain": "workspace:*",
+    "ai": "^4.3.16",
+    "zod": "^4.2.0"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.0",
+    "typescript": "^5.8.2",
+    "vitest": "^3.1.1"
+  }
+}

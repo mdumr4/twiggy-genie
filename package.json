@@ -13,7 +13,7 @@
     "build": "pnpm -r build",
     "typecheck": "pnpm -r typecheck",
     "test": "pnpm test:unit && pnpm test:integration",
-    "test:unit": "pnpm --filter @twiggy/domain test",
+    "test:unit": "pnpm --filter @twiggy/domain test && pnpm --filter @twiggy/genie-agent test",
     "test:integration": "pnpm --filter @twiggy/server test",
     "db:migrate": "pnpm --filter @twiggy/server db:migrate",
     "db:seed": "pnpm --filter @twiggy/server db:seed",
