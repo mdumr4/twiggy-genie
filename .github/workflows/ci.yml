@@ -1,0 +1,56 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: twiggy
+          POSTGRES_PASSWORD: twiggy_ci
+          POSTGRES_DB: twiggy_genie_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd pg_isready
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: 10.28.2
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+
+      - name: Install dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Typecheck all packages
+        run: pnpm typecheck
+
+      - name: Run pure domain unit tests
+        run: pnpm test:unit
+
+      - name: Run server & MCP integration tests against Postgres 16
+        env:
+          DATABASE_URL: postgresql://twiggy:twiggy_ci@localhost:5432/twiggy_genie_test
+          JWT_SECRET: ci-test-secret-minimum-32-characters-long
+        run: pnpm test:integration
+
+      - name: Security dependency audit
+        run: pnpm audit --audit-level=high
+        continue-on-error: true

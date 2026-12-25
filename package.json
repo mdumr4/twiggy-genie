@@ -1,0 +1,22 @@
+{
+  "name": "twiggy-genie",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Twiggy Genie — Agentic Food Ordering Platform, Commerce Backend, MCP Token Vault & Stateless MCP v2 Server",
+  "packageManager": "pnpm@10.28.2",
+  "engines": {
+    "node": ">=22.0.0"
+  },
+  "scripts": {
+    "dev:server": "pnpm --filter @twiggy/server dev",
+    "dev:web": "pnpm --filter @twiggy/web dev",
+    "build": "pnpm -r build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm test:unit && pnpm test:integration",
+    "test:unit": "pnpm --filter @twiggy/domain test",
+    "test:integration": "pnpm --filter @twiggy/server test",
+    "db:migrate": "pnpm --filter @twiggy/server db:migrate",
+    "db:seed": "pnpm --filter @twiggy/server db:seed",
+    "eval": "pnpm --filter @twiggy/evals run eval"
+  }
+}
