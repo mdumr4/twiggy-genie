@@ -201,7 +201,8 @@ Valid JSON fields:
 - hinglish: true if message is Hinglish.
 
 Rules:
-- "something nice" or "make it two" (when Cart is empty) -> action="CLARIFY".
+- "something nice" (with NO price, time, spice, cuisine, or dish) or "make it two" (when Cart is empty) -> action="CLARIFY".
+- "order something spicy under 300 in 30 minutes" or "get me dinner under 400" -> action="ORDER" (concrete filters ARE actionable, NEVER CLARIFY!).
 - "show me / what restaurants / find options / near me" -> action="BROWSE" (exploratory, no auto-add).
 - "order / get me / I want / give me / mangwa de / option 1" -> action="ORDER".
 - "make it two" (when Cart has items) or "remove X" -> action="EDIT_CART".

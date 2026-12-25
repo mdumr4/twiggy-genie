@@ -137,4 +137,42 @@ describe('Step 2 Deterministic Decision Engine (Ask vs Act & Strict Last-Turn Ga
       expect(pickByIndex.resolvedDishId).toBe('D2');
     }
   });
+
+  it('upgrades overly cautious CLARIFY to ORDER when concrete price/ETA/spice filters are present', () => {
+    const decision = decideNextAction(
+      {
+        action: 'CLARIFY',
+        minSpice: 4,
+        maxPrice: 300,
+        maxEtaMinutes: 30,
+        dietMentioned: 'veg',
+        allergensMentioned: ['peanut'],
+        hinglish: false,
+      },
+      {
+        userMessage: 'order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian',
+        cartItemCount: 0,
+        cartDishIds: [],
+        awaitingConfirmationMode: 'NONE',
+        pendingConfirmationId: null,
+        pendingHighValueConfirmationId: null,
+        lastShownDishes: [],
+      },
+    );
+    expect(decision.kind).toBe('ORDER');
+
+    const trulyVague = decideNextAction(
+      { action: 'CLARIFY', clarifyingQuestion: 'What are you in the mood for?', hinglish: false },
+      {
+        userMessage: 'order something nice',
+        cartItemCount: 0,
+        cartDishIds: [],
+        awaitingConfirmationMode: 'NONE',
+        pendingConfirmationId: null,
+        pendingHighValueConfirmationId: null,
+        lastShownDishes: [],
+      },
+    );
+    expect(trulyVague.kind).toBe('ASK');
+  });
 });

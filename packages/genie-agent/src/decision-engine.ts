@@ -114,15 +114,7 @@ export function decideNextAction(
   }
 
   // 4. Vague / underspecified prompt -> ASK (0 cart writes!)
-  if (plan.action === 'CLARIFY') {
-    return {
-      kind: 'ASK',
-      reason: 'Underspecified user request.',
-      suggestedQuestion: plan.clarifyingQuestion,
-    };
-  }
-
-  const hasAnySearchSignal = Boolean(
+  const hasConcreteFilterSignal = Boolean(
     plan.dishQuery ||
       plan.restaurantQuery ||
       plan.cuisine ||
@@ -131,10 +123,33 @@ export function decideNextAction(
       plan.maxPrice !== undefined ||
       plan.maxEtaMinutes !== undefined ||
       plan.minSpice !== undefined ||
-      plan.maxSpice !== undefined ||
-      plan.dietMentioned ||
-      (plan.allergensMentioned && plan.allergensMentioned.length > 0),
+      plan.maxSpice !== undefined,
   );
+
+  if (plan.action === 'CLARIFY') {
+    // Only clarify if the user truly gave NO concrete dish, restaurant, cuisine, budget, ETA, or spice filter.
+    // Prevents an overly cautious LLM from asking clarifying questions on actionable requests like
+    // "order something spicy under 300 in 30 minutes".
+    if (!hasConcreteFilterSignal) {
+      return {
+        kind: 'ASK',
+        reason: 'Underspecified user request.',
+        suggestedQuestion: plan.clarifyingQuestion,
+      };
+    }
+    const looksBrowse =
+      /\b(show|list|browse|find|what\s+(are|restaurants|dishes)|near\s+me|options)\b/i.test(
+        state.userMessage,
+      ) && !/\b(order|get\s+me|mangwa|buy|deliver|send\s+me)\b/i.test(state.userMessage);
+    if (looksBrowse) {
+      return { kind: 'BROWSE', plan: { ...plan, action: 'BROWSE' } };
+    }
+    return { kind: 'ORDER', plan: { ...plan, action: 'ORDER' } };
+  }
+
+  const hasAnySearchSignal =
+    hasConcreteFilterSignal ||
+    Boolean(plan.dietMentioned || (plan.allergensMentioned && plan.allergensMentioned.length > 0));
 
   if (!hasAnySearchSignal) {
     return {

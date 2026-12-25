@@ -124,6 +124,7 @@ ${outcome.dishCards.length > 0 ? `GROUNDED DISH CARDS SHOWN:\n${outcome.dishCard
       if (models.length > 0) {
         for (let i = 0; i < models.length; i += 1) {
           try {
+            let streamErr: unknown = null;
             const streamed = streamText({
               model: models[i]!,
               system: narratorSystem,
@@ -132,16 +133,27 @@ ${outcome.dishCards.length > 0 ? `GROUNDED DISH CARDS SHOWN:\n${outcome.dishCard
               maxTokens: 220,
               maxRetries: 0,
               abortSignal: AbortSignal.timeout(18_000),
+              onError: ({ error }) => {
+                streamErr = error;
+              },
             });
             for await (const delta of streamed.textStream) {
               replyText += delta;
               emit({ type: 'token', text: delta });
             }
-            const u = await streamed.usage;
-            narrateUsage = {
-              promptTokens: u?.promptTokens ?? 0,
-              completionTokens: u?.completionTokens ?? 0,
-            };
+            if (streamErr) {
+              throw streamErr;
+            }
+            if (replyText.length > 0) {
+              const u = await Promise.race([
+                streamed.usage.catch(() => null),
+                new Promise<null>((resolve) => setTimeout(() => resolve(null), 1000)),
+              ]);
+              narrateUsage = {
+                promptTokens: u?.promptTokens ?? 0,
+                completionTokens: u?.completionTokens ?? 0,
+              };
+            }
             break;
           } catch (err: any) {
             const status = err?.statusCode ?? err?.lastError?.statusCode;
