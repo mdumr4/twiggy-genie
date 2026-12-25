@@ -44,32 +44,40 @@ export interface GenieTurnResult {
   readonly placedOrder?: unknown;
 }
 
-function buildLanguageModel(config: AppConfig): LanguageModelV1 | null {
+function buildLanguageModels(config: AppConfig): LanguageModelV1[] {
+  const models: LanguageModelV1[] = [];
   if (config.llmProvider === 'gemini' && config.googleApiKey) {
     const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
-    return google(config.geminiModel);
-  }
-  if (config.llmProvider === 'groq' && config.groqApiKey) {
+    models.push(google(config.geminiModel));
+  } else if (config.llmProvider === 'groq' && config.groqApiKey) {
     const groq = createGroq({ apiKey: config.groqApiKey });
-    return groq(config.groqModel);
-  }
-  if (config.llmProvider === 'openai-compatible' && config.openAiCompatBaseUrl) {
+    const candidates = [
+      config.groqModel,
+      'qwen/qwen3.8-27b',
+      'openai/gpt-oss-20b',
+      'openai/gpt-oss-120b',
+    ];
+    for (const id of new Set(candidates)) {
+      models.push(groq(id));
+    }
+  } else if (config.llmProvider === 'openai-compatible' && config.openAiCompatBaseUrl) {
     const openai = createOpenAI({
       baseURL: config.openAiCompatBaseUrl,
       apiKey: config.openAiCompatApiKey ?? 'local-dev',
     });
-    return openai(config.openAiCompatModel ?? 'llama3.1');
+    models.push(openai(config.openAiCompatModel ?? 'llama3.1'));
   }
-  // Automatic fallback if primary key missing but secondary is present
-  if (config.googleApiKey) {
+
+  // Secondary provider fallback if configured
+  if (models.length === 0 && config.googleApiKey) {
     const google = createGoogleGenerativeAI({ apiKey: config.googleApiKey });
-    return google(config.geminiModel);
+    models.push(google(config.geminiModel));
   }
-  if (config.groqApiKey) {
+  if (models.length === 0 && config.groqApiKey) {
     const groq = createGroq({ apiKey: config.groqApiKey });
-    return groq(config.groqModel);
+    models.push(groq(config.groqModel), groq('qwen/qwen3.8-27b'), groq('openai/gpt-oss-20b'));
   }
-  return null;
+  return models;
 }
 
 function buildSystemPrompt(params: {
@@ -192,9 +200,9 @@ export class GenieAgentService {
 
     try {
       const listed = await mcpClient.listTools();
-      const model = buildLanguageModel(this.config);
+      const models = buildLanguageModels(this.config);
 
-      if (!model) {
+      if (models.length === 0) {
         const fallbackReply =
           'LLM API key is not configured on the server yet (set GOOGLE_GENERATIVE_AI_API_KEY or GROQ_API_KEY in .env). All MCP tools and guardrails are live at /mcp.';
         await this.chats.appendMessage({
@@ -436,15 +444,35 @@ export class GenieAgentService {
         consentApprovedThisTurn: consent.approved,
       });
 
-      const response = await generateText({
-        model,
-        system,
-        messages,
-        tools: aiTools,
-        maxSteps: 8,
-        temperature: 0.2,
-        abortSignal: AbortSignal.timeout(25_000),
-      });
+      let response: Awaited<ReturnType<typeof generateText>> | undefined;
+      let lastErr: unknown;
+      for (let i = 0; i < models.length; i += 1) {
+        try {
+          response = await generateText({
+            model: models[i]!,
+            system,
+            messages,
+            tools: aiTools,
+            maxSteps: 8,
+            maxRetries: 1,
+            temperature: 0.2,
+            abortSignal: AbortSignal.timeout(25_000),
+          });
+          break;
+        } catch (err: any) {
+          lastErr = err;
+          const status = err?.statusCode ?? err?.lastError?.statusCode;
+          const msg = String(err?.message ?? '');
+          const isRateLimited = status === 429 || /rate_limit|too many requests|429/i.test(msg);
+          if (isRateLimited && i < models.length - 1) {
+            continue;
+          }
+          throw err;
+        }
+      }
+      if (!response) {
+        throw lastErr ?? new Error('All configured LLM models failed.');
+      }
 
       const replyText =
         response.text?.trim() ||

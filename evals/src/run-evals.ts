@@ -251,6 +251,8 @@ async function main() {
   const baseUrl = (process.env.EVAL_BASE_URL ?? 'http://localhost:4000').replace(/\/+$/, '');
   const limitArg = process.argv.find((a) => a.startsWith('--limit='));
   const limit = limitArg ? Number.parseInt(limitArg.split('=')[1]!, 10) : 40;
+  const delayArg = process.argv.find((a) => a.startsWith('--delay-ms='));
+  const delayMs = delayArg ? Number.parseInt(delayArg.split('=')[1]!, 10) : 1500;
 
   const datasetDir = resolve(process.cwd(), '../twiggy_genie_v1');
   const intents = (
@@ -264,7 +266,8 @@ async function main() {
   console.log(`Running Twiggy Genie M6 Evals (${intents.length} intents) against ${baseUrl}...`);
   const results: EvalCaseResult[] = [];
 
-  for (const intent of intents) {
+  for (let i = 0; i < intents.length; i += 1) {
+    const intent = intents[i]!;
     const r = await runSingleIntent(baseUrl, intent, dishMap);
     results.push(r);
     const badge = r.passed ? 'PASS' : 'FAIL';
@@ -273,6 +276,9 @@ async function main() {
         r.passed ? '' : ` -> ${[...r.constraintViolations, ...r.failures].join(', ')}`
       }`,
     );
+    if (delayMs > 0 && i < intents.length - 1) {
+      await new Promise((res) => setTimeout(res, delayMs));
+    }
   }
 
   const passedCount = results.filter((r) => r.passed).length;

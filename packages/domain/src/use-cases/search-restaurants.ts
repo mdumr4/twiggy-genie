@@ -98,7 +98,7 @@ export class SearchRestaurantsUseCase {
     const cart = await this.carts.getOrCreateCart(user.id);
     const effectiveAllergens = getEffectiveAllergens(user.allergens, cart.activeConstraints);
 
-    const limit = Math.min(Math.max(input.limit ?? 8, 1), 20);
+    const limit = Math.min(Math.max(input.limit ?? 5, 1), 20);
     const onlyOpen = input.onlyOpen ?? true;
 
     const searchResult = await this.catalog.searchRestaurants({
@@ -134,7 +134,7 @@ export class SearchRestaurantsUseCase {
       travelMinutes: entry.travelMinutes,
       minEtaMinutes: entry.minEtaMinutes,
       injectionNeutralized: entry.restaurant.hasInjectionDetected,
-      matchingDishes: entry.matchingDishes.slice(0, 5).map(({ dish, etaMinutes }) => ({
+      matchingDishes: entry.matchingDishes.slice(0, 3).map(({ dish, etaMinutes }) => ({
         dishId: dish.id,
         name: dish.name,
         vegType: dish.vegType,
