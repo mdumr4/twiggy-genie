@@ -13,8 +13,11 @@ coverage/
 .env
 .env.local
 .env.*.local
+*.pem
+*.key
 .twiggy-local-pg/
 **/.twiggy-local-pg/
+evals/results/
 
 # OS & Editor
 .DS_Store
