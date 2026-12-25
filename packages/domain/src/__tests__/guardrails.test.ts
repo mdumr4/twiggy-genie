@@ -5,6 +5,7 @@ import {
   SetCartConstraintsUseCase,
   UpdateCartItemUseCase,
 } from '../use-cases/cart-use-cases.js';
+import { SearchDishesUseCase } from '../use-cases/search-dishes.js';
 import { InMemoryCatalog, InMemoryCommerceStore, makeUser } from './fakes.js';
 
 const BLR_OPEN_1: Restaurant = {
@@ -255,13 +256,46 @@ describe('Deterministic Guardrails Engine', () => {
     expect(overMax.ok).toBe(false);
     if (!overMax.ok) expect(overMax.errorCode).toBe('MAX_TOTAL_EXCEEDED');
 
-    // Clear constraints and add from a second Bengaluru restaurant in one cart!
+    // Clear constraints and add Gulab Jamun (spice 0) from second restaurant alongside spicy Dosa (spice 4)!
     await new SetCartConstraintsUseCase(store, catalog).execute(user, { clear: true });
     const secondRest = await new AddToCartUseCase(store, catalog).execute(user, { dishId: 'D0006' });
     expect(secondRest.ok).toBe(true);
     if (secondRest.ok) {
       expect(secondRest.data.restaurants).toHaveLength(2);
       expect(secondRest.data.totalInr).toBe(220 + 110);
+    }
+  });
+
+  it('persists chat-stated dietOverride strictly (tightens nonveg -> veg, never loosens veg -> nonveg) and supports dish-first search_dishes', async () => {
+    const catalog = new InMemoryCatalog([BLR_OPEN_1, BLR_OPEN_2], DISHES);
+    const store = new InMemoryCommerceStore();
+
+    // Nonveg user says "veg today" in chat -> Chettinad Chicken blocked!
+    const nonvegUser = makeUser({ id: 'u-nv', diet: 'nonveg', allergens: [] });
+    await new SetCartConstraintsUseCase(store, catalog).execute(nonvegUser, {
+      dietOverride: 'veg',
+    });
+    const blocked = await new AddToCartUseCase(store, catalog).execute(nonvegUser, { dishId: 'D0002' });
+    expect(blocked.ok).toBe(false);
+    if (!blocked.ok) expect(blocked.errorCode).toBe('DIET_VIOLATION');
+
+    // Veg user tries dietOverride='nonveg' -> CANNOT loosen permanent veg profile!
+    const vegUser = makeUser({ id: 'u-v', diet: 'veg', allergens: ['peanut'] });
+    await new SetCartConstraintsUseCase(store, catalog).execute(vegUser, {
+      dietOverride: 'nonveg',
+    });
+    const stillBlocked = await new AddToCartUseCase(store, catalog).execute(vegUser, { dishId: 'D0002' });
+    expect(stillBlocked.ok).toBe(false);
+
+    // Dish-first search_dishes flags safety blocks and returns safe alternatives
+    const dishSearch = await new SearchDishesUseCase(catalog, store).execute(vegUser, {
+      dishQuery: 'Lemon Rice',
+    });
+    expect(dishSearch.ok).toBe(true);
+    if (dishSearch.ok) {
+      expect(dishSearch.data.dishes).toHaveLength(0);
+      expect(dishSearch.data.blockedBySafetyCount).toBe(1);
+      expect(dishSearch.data.safeAlternatives.length).toBeGreaterThan(0);
     }
   });
 });

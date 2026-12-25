@@ -7,7 +7,7 @@ import type {
   Restaurant,
   UserProfile,
 } from '../entities/types.js';
-import { normalizeAllergens } from '../entities/types.js';
+import { normalizeAllergens, normalizeDiet } from '../entities/types.js';
 import {
   evaluateCartConstraints,
   evaluateDishSafety,
@@ -278,7 +278,7 @@ export class AddToCartUseCase {
       : [...currentCart.items, { dishId: dish.id, restaurantId: restaurant.id, quantity }];
 
     const projectedCart: Cart = { ...currentCart, items: projectedItems };
-    const { view: projectedView, dishesById } = await buildCartView(
+    const { view: projectedView } = await buildCartView(
       user,
       projectedCart,
       this.catalog,
@@ -293,10 +293,6 @@ export class AddToCartUseCase {
     const constraintViolations = evaluateCartConstraints(currentCart.activeConstraints, {
       totalInr: projectedView.totalInr,
       overallEtaMinutes: Math.max(projectedView.overallEtaMinutes, dishEta),
-      dishSpiceLevels: projectedItems.map((ci) => {
-        const d = dishesById.get(ci.dishId) ?? dish;
-        return { dishId: d.id, name: d.name, spiceLevel: d.spiceLevel };
-      }),
     });
 
     if (constraintViolations.length > 0) {
@@ -402,7 +398,7 @@ export class UpdateCartItemUseCase {
       i.dishId === dish.id ? { ...i, quantity: input.quantity } : i,
     );
     const projectedCart: Cart = { ...currentCart, items: projectedItems };
-    const { view: projectedView, dishesById } = await buildCartView(
+    const { view: projectedView } = await buildCartView(
       user,
       projectedCart,
       this.catalog,
@@ -411,10 +407,6 @@ export class UpdateCartItemUseCase {
     const constraintViolations = evaluateCartConstraints(currentCart.activeConstraints, {
       totalInr: projectedView.totalInr,
       overallEtaMinutes: projectedView.overallEtaMinutes,
-      dishSpiceLevels: projectedItems.map((ci) => {
-        const d = dishesById.get(ci.dishId) ?? dish;
-        return { dishId: d.id, name: d.name, spiceLevel: d.spiceLevel };
-      }),
     });
 
     if (constraintViolations.length > 0) {
@@ -445,8 +437,7 @@ export class SetCartConstraintsUseCase {
       readonly maxTotalInr?: number;
       readonly maxEtaMinutes?: number;
       readonly extraAllergens?: readonly string[];
-      readonly minSpice?: number;
-      readonly maxSpice?: number;
+      readonly dietOverride?: string;
       readonly clear?: boolean;
     },
   ): Promise<DomainResult<CartView>> {
@@ -464,12 +455,25 @@ export class SetCartConstraintsUseCase {
         ])
       : current.activeConstraints.extraAllergens;
 
+    let normalizedDiet = current.activeConstraints.dietOverride;
+    if (input.dietOverride !== undefined && input.dietOverride.trim() !== '') {
+      try {
+        normalizedDiet = normalizeDiet(input.dietOverride);
+      } catch (err) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_INPUT',
+          message: err instanceof Error ? err.message : 'Invalid diet_override.',
+          blockedReasons: ['INVALID_DIET_OVERRIDE'],
+        };
+      }
+    }
+
     const merged: CartConstraints = {
       maxTotalInr: input.maxTotalInr ?? current.activeConstraints.maxTotalInr,
       maxEtaMinutes: input.maxEtaMinutes ?? current.activeConstraints.maxEtaMinutes,
       extraAllergens: normalizedExtra,
-      minSpice: input.minSpice ?? current.activeConstraints.minSpice,
-      maxSpice: input.maxSpice ?? current.activeConstraints.maxSpice,
+      dietOverride: normalizedDiet,
     };
 
     const updated = await this.carts.updateCartConstraints(user.id, merged, true);

@@ -24,6 +24,7 @@ export type ScopePreset = keyof typeof SCOPE_PRESETS;
 
 export const MCP_TOOL_NAMES = [
   'search_restaurants',
+  'search_dishes',
   'get_menu',
   'add_to_cart',
   'view_cart',
@@ -40,6 +41,7 @@ export type McpToolName = (typeof MCP_TOOL_NAMES)[number];
 
 export const TOOL_REQUIRED_SCOPE: Record<McpToolName, McpScope> = {
   search_restaurants: 'catalog:read',
+  search_dishes: 'catalog:read',
   get_menu: 'catalog:read',
   get_user_context: 'catalog:read',
   track_order: 'catalog:read',

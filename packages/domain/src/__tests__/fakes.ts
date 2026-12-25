@@ -22,6 +22,8 @@ import type {
   CatalogSearchPort,
   ClockPort,
   ConfirmationRepository,
+  DishSearchHit,
+  DishSearchQuery,
   EventBusPort,
   IdGeneratorPort,
   OrderPlacementTxContext,
@@ -74,17 +76,35 @@ export class InMemoryCatalog implements CatalogSearchPort {
     readonly results: readonly RestaurantWithMatchingDishes[];
     readonly totalMatches: number;
     readonly exactMatchFound: boolean;
+    readonly restaurantMatchFound: boolean;
+    readonly dishMatchFound: boolean;
+    readonly blockedBySafetyCount: number;
+    readonly closestRestaurants: readonly {
+      readonly id: string;
+      readonly name: string;
+      readonly cuisine: string;
+      readonly rating: number;
+    }[];
   }> {
     const qLower = query.query?.toLowerCase();
+    const dLower = query.dishQuery?.toLowerCase();
+    const rLower = query.restaurantQuery?.toLowerCase();
     const cLower = query.cuisine?.toLowerCase();
     const matched: RestaurantWithMatchingDishes[] = [];
     let exactMatchFound = false;
+    let restaurantMatchFound = false;
+    let dishMatchFound = false;
+    let blockedBySafetyCount = 0;
 
-    for (const r of this.restaurants.values()) {
-      if (r.city !== query.city) continue;
-      if (query.onlyOpen && !r.isOpen) continue;
+    const cityOpenRests = [...this.restaurants.values()].filter(
+      (r) => r.city === query.city && (!query.onlyOpen || r.isOpen),
+    );
+
+    for (const r of cityOpenRests) {
       if (cLower && !r.cuisine.toLowerCase().includes(cLower)) continue;
       if (query.minRating !== undefined && r.rating < query.minRating) continue;
+      if (rLower && !r.name.toLowerCase().includes(rLower)) continue;
+      if (rLower && r.name.toLowerCase().includes(rLower)) restaurantMatchFound = true;
 
       const travelMinutes = calculateTravelMinutes(
         { lat: r.lat, lng: r.lng },
@@ -98,16 +118,22 @@ export class InMemoryCatalog implements CatalogSearchPort {
 
       const matchingDishes = restDishes
         .filter((d) => {
-          if (!isDishAllowedForDiet(query.diet, d)) return false;
-          if (query.effectiveAllergens.some((a) => d.allergens.includes(a))) return false;
+          const textMatches = dLower
+            ? d.name.toLowerCase().includes(dLower)
+            : qLower && !nameMatches
+              ? d.name.toLowerCase().includes(qLower) || r.cuisine.toLowerCase().includes(qLower)
+              : true;
+          if (!textMatches) return false;
+          if (!isDishAllowedForDiet(query.diet, d) || query.effectiveAllergens.some((a) => d.allergens.includes(a))) {
+            blockedBySafetyCount += 1;
+            return false;
+          }
           if (query.maxPrice !== undefined && d.priceInr > query.maxPrice) return false;
           if (query.minSpice !== undefined && d.spiceLevel < query.minSpice) return false;
           if (query.maxSpice !== undefined && d.spiceLevel > query.maxSpice) return false;
           const eta = d.prepMinutes + travelMinutes;
           if (query.maxEtaMinutes !== undefined && eta > query.maxEtaMinutes) return false;
-          if (qLower && !nameMatches && !d.name.toLowerCase().includes(qLower) && !r.cuisine.toLowerCase().includes(qLower)) {
-            return false;
-          }
+          if (dLower) dishMatchFound = true;
           return true;
         })
         .map((d) => ({ dish: d, etaMinutes: d.prepMinutes + travelMinutes }))
@@ -128,7 +154,83 @@ export class InMemoryCatalog implements CatalogSearchPort {
       results: matched.slice(0, query.limit),
       totalMatches: matched.length,
       exactMatchFound,
+      restaurantMatchFound: rLower ? restaurantMatchFound : matched.length > 0,
+      dishMatchFound: dLower ? dishMatchFound : matched.length > 0,
+      blockedBySafetyCount,
+      closestRestaurants: cityOpenRests.slice(0, 5).map((r) => ({
+        id: r.id,
+        name: r.name,
+        cuisine: r.cuisine,
+        rating: r.rating,
+      })),
     };
+  }
+
+  async searchDishes(query: DishSearchQuery): Promise<{
+    readonly dishes: readonly DishSearchHit[];
+    readonly totalMatches: number;
+    readonly blockedBySafetyCount: number;
+    readonly blockedReasonsSummary: readonly string[];
+  }> {
+    const dLower = query.dishQuery?.toLowerCase();
+    const cLower = query.cuisine?.toLowerCase();
+    const hits: DishSearchHit[] = [];
+    let blockedBySafetyCount = 0;
+    const reasons = new Set<string>();
+
+    for (const d of this.dishes.values()) {
+      const r = this.restaurants.get(d.restaurantId);
+      if (!r || r.city !== query.city || !r.isOpen) continue;
+      if (cLower && !r.cuisine.toLowerCase().includes(cLower)) continue;
+      if (dLower && !d.name.toLowerCase().includes(dLower)) continue;
+
+      if (!isDishAllowedForDiet(query.diet, d)) {
+        blockedBySafetyCount += 1;
+        reasons.add(`Blocked by ${query.diet} diet`);
+        continue;
+      }
+      const badAllergens = d.allergens.filter((a) => query.effectiveAllergens.includes(a));
+      if (badAllergens.length > 0) {
+        blockedBySafetyCount += 1;
+        reasons.add(`Blocked by allergen: ${badAllergens.join(', ')}`);
+        continue;
+      }
+      if (query.maxPrice !== undefined && d.priceInr > query.maxPrice) continue;
+      if (query.minSpice !== undefined && d.spiceLevel < query.minSpice) continue;
+      if (query.maxSpice !== undefined && d.spiceLevel > query.maxSpice) continue;
+      const etaMinutes = calculateDishEtaMinutes(
+        d.prepMinutes,
+        { lat: r.lat, lng: r.lng },
+        { lat: query.userLat, lng: query.userLng },
+      );
+      if (query.maxEtaMinutes !== undefined && etaMinutes > query.maxEtaMinutes) continue;
+      hits.push({ dish: d, restaurant: r, etaMinutes });
+    }
+
+    hits.sort((a, b) =>
+      query.sortBy === 'price'
+        ? a.dish.priceInr - b.dish.priceInr
+        : query.sortBy === 'rating'
+          ? b.dish.rating - a.dish.rating
+          : a.etaMinutes - b.etaMinutes,
+    );
+
+    return {
+      dishes: hits.slice(0, query.limit),
+      totalMatches: hits.length,
+      blockedBySafetyCount,
+      blockedReasonsSummary: [...reasons],
+    };
+  }
+
+  async getOpenCuisinesInCity(city: City): Promise<readonly string[]> {
+    return [
+      ...new Set(
+        [...this.restaurants.values()]
+          .filter((r) => r.city === city && r.isOpen)
+          .map((r) => r.cuisine),
+      ),
+    ].sort();
   }
 
   async getRestaurantById(restaurantId: string): Promise<Restaurant | null> {

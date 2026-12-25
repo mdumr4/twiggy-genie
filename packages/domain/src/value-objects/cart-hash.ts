@@ -25,8 +25,7 @@ export function computeCartHash(input: CartHashInput): string {
     maxTotalInr: input.activeConstraints.maxTotalInr ?? null,
     maxEtaMinutes: input.activeConstraints.maxEtaMinutes ?? null,
     extraAllergens: [...(input.activeConstraints.extraAllergens ?? [])].sort(),
-    minSpice: input.activeConstraints.minSpice ?? null,
-    maxSpice: input.activeConstraints.maxSpice ?? null,
+    dietOverride: input.activeConstraints.dietOverride ?? null,
   };
 
   const payload = JSON.stringify({

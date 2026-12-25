@@ -139,14 +139,15 @@ describe('Two-Phase Confirmation, High-Value >₹2,000 Step-Up, Idempotency & Ca
     expect(placed.data.items).toHaveLength(2);
     expect(placed.data.idempotentReplay).toBe(false);
 
-    // Idempotent replay with same confirmation_id returns SAME order_id instead of erroring or duplicating!
+    // Replaying an already-consumed confirmation_id MUST FAIL CLOSED with CONFIRMATION_ALREADY_USED
+    // while surfacing existingOrderId in details so an AI agent knows not to reorder!
     const replay = await new PlaceOrderUseCase(store, catalog, clock, ids, bus).execute(userA, {
       confirmationId: preview3.data.confirmationId,
     });
-    expect(replay.ok).toBe(true);
-    if (replay.ok) {
-      expect(replay.data.idempotentReplay).toBe(true);
-      expect(replay.data.orderId).toBe(placed.data.orderId);
+    expect(replay.ok).toBe(false);
+    if (!replay.ok) {
+      expect(replay.errorCode).toBe('CONFIRMATION_ALREADY_USED');
+      expect(replay.details?.existingOrderId).toBe(placed.data.orderId);
     }
   });
 

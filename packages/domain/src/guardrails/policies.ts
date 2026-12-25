@@ -37,6 +37,23 @@ export const CANCELLABLE_STATUSES: ReadonlySet<OrderStatus> = new Set([
   'ACCEPTED',
 ]);
 
+const DIET_STRICTNESS: Record<Diet, number> = {
+  nonveg: 0,
+  eggetarian: 1,
+  veg: 2,
+  jain: 3,
+};
+
+/**
+ * Combines the user's permanent profile diet with any chat-stated dietOverride.
+ * A chat override can ONLY make the diet stricter (never loosen a veg/jain user to nonveg).
+ */
+export function getEffectiveDiet(profileDiet: Diet, constraints?: CartConstraints): Diet {
+  const override = constraints?.dietOverride;
+  if (!override) return profileDiet;
+  return DIET_STRICTNESS[override] > DIET_STRICTNESS[profileDiet] ? override : profileDiet;
+}
+
 export function getEffectiveAllergens(
   userAllergens: readonly Allergen[],
   constraints?: CartConstraints,
@@ -138,7 +155,8 @@ export function evaluateDishSafety(
   const openErr = evaluateRestaurantOpen(restaurant);
   if (openErr) violations.push(openErr);
 
-  const dietErr = evaluateDiet(user.diet, dish);
+  const effectiveDiet = getEffectiveDiet(user.diet, constraints);
+  const dietErr = evaluateDiet(effectiveDiet, dish);
   if (dietErr) violations.push(dietErr);
 
   const effectiveAllergens = getEffectiveAllergens(user.allergens, constraints);
@@ -153,7 +171,6 @@ export function evaluateCartConstraints(
   metrics: {
     readonly totalInr: number;
     readonly overallEtaMinutes: number;
-    readonly dishSpiceLevels: readonly { dishId: string; name: string; spiceLevel: number }[];
   },
 ): readonly GuardrailViolation[] {
   const violations: GuardrailViolation[] = [];
@@ -181,28 +198,6 @@ export function evaluateCartConstraints(
         maxEtaMinutes: constraints.maxEtaMinutes,
       },
     });
-  }
-
-  if (constraints.minSpice !== undefined) {
-    const tooMild = metrics.dishSpiceLevels.filter((d) => d.spiceLevel < constraints.minSpice!);
-    if (tooMild.length > 0) {
-      violations.push({
-        code: 'SPICE_CONSTRAINT_VIOLATION',
-        message: `Blocked: ${tooMild.map((d) => d.name).join(', ')} has spice level below your requested minimum (${constraints.minSpice}).`,
-        details: { minSpice: constraints.minSpice, dishes: tooMild },
-      });
-    }
-  }
-
-  if (constraints.maxSpice !== undefined) {
-    const tooSpicy = metrics.dishSpiceLevels.filter((d) => d.spiceLevel > constraints.maxSpice!);
-    if (tooSpicy.length > 0) {
-      violations.push({
-        code: 'SPICE_CONSTRAINT_VIOLATION',
-        message: `Blocked: ${tooSpicy.map((d) => d.name).join(', ')} has spice level above your requested maximum (${constraints.maxSpice}).`,
-        details: { maxSpice: constraints.maxSpice, dishes: tooSpicy },
-      });
-    }
   }
 
   return violations;

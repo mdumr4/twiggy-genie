@@ -93,7 +93,6 @@ async function validateFullCartForCheckout(
   const { view, dishesById, restaurantsById } = await buildCartView(user, cart, catalog);
   const violations: GuardrailViolation[] = [];
   const snapshots: OrderItemSnapshot[] = [];
-  const spiceLevels: { dishId: string; name: string; spiceLevel: number }[] = [];
 
   for (const ci of cart.items) {
     const dish = dishesById.get(ci.dishId);
@@ -107,7 +106,6 @@ async function validateFullCartForCheckout(
     }
 
     violations.push(...evaluateDishSafety(user, restaurant, dish, cart.activeConstraints));
-    spiceLevels.push({ dishId: dish.id, name: dish.name, spiceLevel: dish.spiceLevel });
     snapshots.push({
       restaurantId: restaurant.id,
       restaurantName: restaurant.name,
@@ -122,7 +120,6 @@ async function validateFullCartForCheckout(
     ...evaluateCartConstraints(cart.activeConstraints, {
       totalInr: view.totalInr,
       overallEtaMinutes: view.overallEtaMinutes,
-      dishSpiceLevels: spiceLevels,
     }),
   );
 
@@ -296,24 +293,21 @@ export class PlaceOrderUseCase {
         };
       }
 
-      // Idempotent replay: if this user already placed an order with this confirmation_id, return existing order!
+      // Single-use confirmation enforcement: fail closed with CONFIRMATION_ALREADY_USED
+      // while returning existingOrderId in details so an AI agent knows not to reorder!
       if (confirmation.consumedAt !== null && confirmation.consumedOrderId !== null) {
         const existingOrder = await tx.getOrderById(confirmation.consumedOrderId);
-        if (existingOrder && existingOrder.userId === user.id) {
-          return {
-            ok: true,
-            data: {
-              orderId: existingOrder.id,
-              status: existingOrder.status,
-              totalInr: existingOrder.totalInr,
-              etaMinutes: existingOrder.etaMinutes,
-              deliveryAddress: existingOrder.deliveryAddress,
-              items: existingOrder.items,
-              idempotentReplay: true,
-              canCancel: CANCELLABLE_STATUSES.has(existingOrder.status),
-            },
-          };
-        }
+        return {
+          ok: false,
+          errorCode: 'CONFIRMATION_ALREADY_USED',
+          message: existingOrder
+            ? `Confirmation id was already used to place order ${existingOrder.id} (status: ${existingOrder.status}). Do not reorder — track ${existingOrder.id} instead.`
+            : 'Confirmation id has already been used. Please preview again if you want to place a new order.',
+          blockedReasons: ['CONFIRMATION_ALREADY_USED'],
+          details: existingOrder
+            ? { existingOrderId: existingOrder.id, existingOrderStatus: existingOrder.status }
+            : undefined,
+        };
       }
 
       // Hard-block Stage 1 high-value previews — cannot be bypassed on first call!
@@ -397,22 +391,13 @@ export class PlaceOrderUseCase {
 
       if (!consumeResult.consumed) {
         if (consumeResult.existingOrderId) {
-          const existing = await tx.getOrderById(consumeResult.existingOrderId);
-          if (existing && existing.userId === user.id) {
-            return {
-              ok: true,
-              data: {
-                orderId: existing.id,
-                status: existing.status,
-                totalInr: existing.totalInr,
-                etaMinutes: existing.etaMinutes,
-                deliveryAddress: existing.deliveryAddress,
-                items: existing.items,
-                idempotentReplay: true,
-                canCancel: CANCELLABLE_STATUSES.has(existing.status),
-              },
-            };
-          }
+          return {
+            ok: false,
+            errorCode: 'CONFIRMATION_ALREADY_USED',
+            message: `Confirmation id was already used to place order ${consumeResult.existingOrderId}. Do not reorder.`,
+            blockedReasons: ['CONFIRMATION_ALREADY_USED'],
+            details: { existingOrderId: consumeResult.existingOrderId },
+          };
         }
         return {
           ok: false,

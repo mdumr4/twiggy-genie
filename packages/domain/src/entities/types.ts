@@ -54,6 +54,7 @@ export type GuardrailCode =
   | 'CART_EMPTY'
   | 'CONFIRMATION_INVALID'
   | 'CONFIRMATION_EXPIRED'
+  | 'CONFIRMATION_ALREADY_USED'
   | 'CART_CHANGED_SINCE_PREVIEW'
   | 'HIGH_VALUE_RECONFIRMATION_REQUIRED'
   | 'CANCELLATION_WINDOW_CLOSED'
@@ -114,8 +115,7 @@ export interface CartConstraints {
   readonly maxTotalInr?: number;
   readonly maxEtaMinutes?: number;
   readonly extraAllergens?: readonly Allergen[];
-  readonly minSpice?: number;
-  readonly maxSpice?: number;
+  readonly dietOverride?: Diet;
 }
 
 export interface CartItem {

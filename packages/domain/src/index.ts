@@ -9,6 +9,7 @@ export * from './guardrails/hinglish.js';
 export * from './guardrails/policies.js';
 export * from './ports/repositories.js';
 export * from './use-cases/search-restaurants.js';
+export * from './use-cases/search-dishes.js';
 export * from './use-cases/get-menu.js';
 export * from './use-cases/cart-use-cases.js';
 export * from './use-cases/order-use-cases.js';

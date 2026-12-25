@@ -23,6 +23,8 @@ export interface IdGeneratorPort {
   generateOrderId(): string;
 }
 
+export type SearchSortBy = 'eta' | 'rating' | 'price';
+
 export interface RestaurantSearchQuery {
   readonly city: City;
   readonly userLat: number;
@@ -31,6 +33,8 @@ export interface RestaurantSearchQuery {
   readonly effectiveAllergens: readonly Allergen[];
   readonly cuisine?: string;
   readonly query?: string;
+  readonly dishQuery?: string;
+  readonly restaurantQuery?: string;
   readonly vegOnly?: boolean;
   readonly jainOnly?: boolean;
   readonly maxPrice?: number;
@@ -38,8 +42,31 @@ export interface RestaurantSearchQuery {
   readonly maxEtaMinutes?: number;
   readonly minSpice?: number;
   readonly maxSpice?: number;
+  readonly sortBy?: SearchSortBy;
   readonly onlyOpen: boolean;
   readonly limit: number;
+}
+
+export interface DishSearchQuery {
+  readonly city: City;
+  readonly userLat: number;
+  readonly userLng: number;
+  readonly diet: Diet;
+  readonly effectiveAllergens: readonly Allergen[];
+  readonly dishQuery?: string;
+  readonly cuisine?: string;
+  readonly maxPrice?: number;
+  readonly maxEtaMinutes?: number;
+  readonly minSpice?: number;
+  readonly maxSpice?: number;
+  readonly sortBy?: SearchSortBy;
+  readonly limit: number;
+}
+
+export interface DishSearchHit {
+  readonly dish: Dish;
+  readonly restaurant: Restaurant;
+  readonly etaMinutes: number;
 }
 
 export interface RestaurantWithMatchingDishes {
@@ -58,7 +85,18 @@ export interface CatalogSearchPort {
     readonly results: readonly RestaurantWithMatchingDishes[];
     readonly totalMatches: number;
     readonly exactMatchFound: boolean;
+    readonly restaurantMatchFound: boolean;
+    readonly dishMatchFound: boolean;
+    readonly blockedBySafetyCount: number;
+    readonly closestRestaurants: readonly { readonly id: string; readonly name: string; readonly cuisine: string; readonly rating: number }[];
   }>;
+  searchDishes(query: DishSearchQuery): Promise<{
+    readonly dishes: readonly DishSearchHit[];
+    readonly totalMatches: number;
+    readonly blockedBySafetyCount: number;
+    readonly blockedReasonsSummary: readonly string[];
+  }>;
+  getOpenCuisinesInCity(city: City): Promise<readonly string[]>;
   getRestaurantById(restaurantId: string): Promise<Restaurant | null>;
   getDishesByRestaurant(restaurantId: string): Promise<readonly Dish[]>;
   getDishById(dishId: string): Promise<Dish | null>;

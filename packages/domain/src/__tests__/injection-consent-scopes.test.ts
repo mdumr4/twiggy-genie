@@ -131,6 +131,7 @@ describe('Exhaustive MCP Tool × Vault Scope Matrix', () => {
   it('enforces least privilege on browse, cart, and empty scopes', () => {
     const browseAllowed = new Set<McpToolName>([
       'search_restaurants',
+      'search_dishes',
       'get_menu',
       'get_user_context',
       'track_order',
