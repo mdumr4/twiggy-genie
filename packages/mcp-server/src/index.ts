@@ -26,6 +26,21 @@ import {
   type UserProfile,
 } from '@twiggy/domain';
 import * as z from 'zod';
+import { GENIE_APP_HTML } from './ui/genie-app-html.generated.js';
+
+const GENIE_APP_URI = 'ui://twiggy/genie-app.html';
+const INLINE_APP_META = {
+  ui: { resourceUri: GENIE_APP_URI },
+} as const;
+const CART_PANE_META = {
+  ui: { resourceUri: GENIE_APP_URI },
+  'com.google.antigravity/ui': {
+    entrypoints: [
+      { type: 'aux_pane', title: 'Twiggy Genie' },
+      { type: 'global', title: 'Twiggy Genie' },
+    ],
+  },
+} as const;
 
 export interface VerifiedMcpAuth {
   readonly user: UserProfile;
@@ -387,6 +402,31 @@ export function createTwiggyMcpHandler(deps: McpServerDeps) {
       version: '1.2.0',
     });
 
+    // Register SEP-1865 MCP App UI resource (rendered inline, in side pane, or full-page in Antigravity)
+    server.registerResource(
+      'twiggy-genie-app',
+      GENIE_APP_URI,
+      {
+        title: 'Twiggy Genie Food Ordering UI',
+        description:
+          'Interactive verified dish cards, live multi-kitchen cart, cryptographic order preview, and order tracker.',
+        mimeType: 'text/html;profile=mcp-app',
+        _meta: {
+          ui: { prefersBorder: false },
+          'com.google.antigravity/ui': { scrollable: false },
+        },
+      },
+      async () => ({
+        contents: [
+          {
+            uri: GENIE_APP_URI,
+            mimeType: 'text/html;profile=mcp-app',
+            text: GENIE_APP_HTML,
+          },
+        ],
+      }),
+    );
+
     const verified = authInfo?.extra as
       | { verified?: VerifiedMcpAuth; correlationId?: string }
       | undefined;
@@ -574,6 +614,7 @@ export function createTwiggyMcpHandler(deps: McpServerDeps) {
           limit: z.number().int().min(1).max(20).optional(),
         }),
         outputSchema: SearchDishesOutputSchema,
+        _meta: INLINE_APP_META,
       },
       async (args) =>
         runTool(
@@ -643,6 +684,7 @@ export function createTwiggyMcpHandler(deps: McpServerDeps) {
           quantity: z.number().int().min(1).max(50).optional(),
         }),
         outputSchema: CartOutputSchema,
+        _meta: INLINE_APP_META,
       },
       async (args) =>
         runTool('add_to_cart', args, (a) =>
@@ -661,6 +703,7 @@ export function createTwiggyMcpHandler(deps: McpServerDeps) {
         description: 'View current multi-restaurant cart, overall ETA, total, and active order limits.',
         inputSchema: z.object({}),
         outputSchema: CartOutputSchema,
+        _meta: CART_PANE_META,
       },
       async () => runTool('view_cart', {}, (a) => viewCartUseCase.execute(a.user)),
     );
@@ -676,6 +719,7 @@ export function createTwiggyMcpHandler(deps: McpServerDeps) {
           acknowledge_high_value_confirmation_id: z.string().optional(),
         }),
         outputSchema: PreviewOrderOutputSchema,
+        _meta: INLINE_APP_META,
       },
       async (args) =>
         runTool('preview_order', args, (a) =>
@@ -696,6 +740,7 @@ export function createTwiggyMcpHandler(deps: McpServerDeps) {
           confirmation_id: z.string().min(1),
         }),
         outputSchema: PlaceOrderOutputSchema,
+        _meta: INLINE_APP_META,
       },
       async (args) =>
         runTool('place_order', args, (a) =>
@@ -713,6 +758,7 @@ export function createTwiggyMcpHandler(deps: McpServerDeps) {
           order_id: z.string().optional(),
         }),
         outputSchema: TrackOrderOutputSchema,
+        _meta: INLINE_APP_META,
       },
       async (args) =>
         runTool('track_order', args, (a) =>

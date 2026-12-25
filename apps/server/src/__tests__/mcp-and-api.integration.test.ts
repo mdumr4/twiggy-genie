@@ -54,7 +54,10 @@ function parseToolResult(res: any): any {
 
 describe('Twiggy Genie Full-Stack Integration (Postgres + Vault + MCP SDK v2)', () => {
   beforeAll(async () => {
-    const dbUrl = process.env.DATABASE_URL?.trim() || 'pglite://memory';
+    const dbUrl =
+      process.env.CI === 'true' && process.env.DATABASE_URL?.startsWith('postgres')
+        ? process.env.DATABASE_URL
+        : 'pglite://memory';
     const config = loadConfig({
       ...process.env,
       NODE_ENV: 'test',
@@ -98,6 +101,13 @@ describe('Twiggy Genie Full-Stack Integration (Postgres + Vault + MCP SDK v2)', 
         expect(tool.inputSchema, `${tool.name} missing inputSchema`).toBeDefined();
         expect(tool.outputSchema, `${tool.name} missing outputSchema`).toBeDefined();
       }
+      const resources = await client.listResources();
+      const appRes = resources.resources.find((r) => r.uri === 'ui://twiggy/genie-app.html');
+      expect(appRes?.mimeType).toBe('text/html;profile=mcp-app');
+      const readRes = await client.readResource({ uri: 'ui://twiggy/genie-app.html' });
+      const htmlText = (readRes.contents[0] as any)?.text as string;
+      expect(htmlText).toContain('<!doctype html>');
+      expect(htmlText.length).toBeGreaterThan(10_000);
     });
   });
 
