@@ -93,12 +93,38 @@ export interface GuardrailEvent {
   message: string;
 }
 
+export interface ShownDishCard {
+  dishId: string;
+  name: string;
+  restaurantId: string;
+  restaurantName: string;
+  cuisine: string;
+  priceInr: number;
+  spiceLevel: number;
+  etaMinutes: number;
+  rating: number;
+  vegType: 'veg' | 'egg' | 'nonveg';
+  jainFriendly: boolean;
+}
+
+export interface ShownRestaurantCard {
+  id: string;
+  name: string;
+  cuisine: string;
+  rating: number;
+  minEtaMinutes: number;
+  isOpen: boolean;
+  matchingDishes: ShownDishCard[];
+}
+
 export interface ChatMessageItem {
   id: string;
   role: 'user' | 'assistant';
   content: string;
   toolTrace: ToolTraceEntry[];
   guardrailEvents: GuardrailEvent[];
+  dishCards?: ShownDishCard[];
+  restaurantCards?: ShownRestaurantCard[];
   previewCard?: any;
   placedOrder?: any;
 }

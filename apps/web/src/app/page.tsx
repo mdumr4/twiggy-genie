@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  CheckCircle2,
   CloudSun,
   KeyRound,
   LogOut,
@@ -15,7 +16,10 @@ import {
   VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
+import { AuthScreen } from '@/components/AuthScreen';
 import { CartPanel } from '@/components/CartPanel';
+import { DishCards } from '@/components/DishCards';
+import { FormattedMessage } from '@/components/FormattedMessage';
 import { GuardrailShield } from '@/components/GuardrailShield';
 import { OrderTracker } from '@/components/OrderTracker';
 import { ProfileModal } from '@/components/ProfileModal';
@@ -30,35 +34,15 @@ import {
   type ChatSessionItem,
   type GuardrailEvent,
   type OrderRecord,
+  type ShownDishCard,
+  type ShownRestaurantCard,
   type ToolTraceEntry,
   type UserProfile,
 } from '@/lib/api';
 
-const CITIES: UserProfile['city'][] = [
-  'Bengaluru',
-  'Mumbai',
-  'Delhi',
-  'Hyderabad',
-  'Pune',
-  'Chennai',
-];
-
-const ALLERGENS = ['dairy', 'egg', 'gluten', 'peanut', 'shellfish', 'soy', 'tree_nut'];
-
 export default function HomePage() {
   const [user, setUser] = useState<UserProfile | null>(null);
   const [authLoading, setAuthLoading] = useState(true);
-  const [authMode, setAuthMode] = useState<'login' | 'signup'>('signup');
-  const [authErr, setAuthErr] = useState<string | null>(null);
-
-  // Auth form fields
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
-  const [name, setName] = useState('');
-  const [city, setCity] = useState<UserProfile['city']>('Bengaluru');
-  const [diet, setDiet] = useState<UserProfile['diet']>('veg');
-  const [selectedAllergens, setSelectedAllergens] = useState<string[]>(['peanut']);
-  const [budget, setBudget] = useState(500);
 
   // Workspace state
   const [cart, setCart] = useState<CartView | null>(null);
@@ -68,6 +52,7 @@ export default function HomePage() {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
+  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
   const [contextBanner, setContextBanner] = useState<{
     headline: string;
     suggestedPrompts: string[];
@@ -79,6 +64,13 @@ export default function HomePage() {
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [listening, setListening] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
+
+  const flashNotice = useCallback((kind: 'ok' | 'err', text: string) => {
+    setNotice({ kind, text });
+    window.setTimeout(() => {
+      setNotice((curr) => (curr?.text === text ? null : curr));
+    }, 3500);
+  }, []);
 
   const refreshCommerce = useCallback(async () => {
     try {
@@ -112,39 +104,6 @@ export default function HomePage() {
   useEffect(() => {
     bottomRef.current?.scrollIntoView({ behavior: 'smooth' });
   }, [messages, sending]);
-
-  async function handleAuthSubmit(e: React.FormEvent) {
-    e.preventDefault();
-    setAuthErr(null);
-    try {
-      if (authMode === 'signup') {
-        const res = await apiFetch<{ user: UserProfile; sessionToken: string }>('/api/auth/signup', {
-          method: 'POST',
-          body: JSON.stringify({
-            email,
-            password,
-            name,
-            city,
-            diet,
-            allergens: selectedAllergens,
-            defaultBudgetInr: budget,
-          }),
-        });
-        setStoredToken(res.sessionToken);
-        setUser(res.user);
-      } else {
-        const res = await apiFetch<{ user: UserProfile; sessionToken: string }>('/api/auth/login', {
-          method: 'POST',
-          body: JSON.stringify({ email, password }),
-        });
-        setStoredToken(res.sessionToken);
-        setUser(res.user);
-      }
-      await refreshCommerce();
-    } catch (err) {
-      setAuthErr(err instanceof Error ? err.message : 'Authentication failed.');
-    }
-  }
 
   async function handleLogout() {
     await apiFetch('/api/auth/logout', { method: 'POST' }).catch(() => {});
@@ -187,6 +146,8 @@ export default function HomePage() {
       content: '',
       toolTrace: [],
       guardrailEvents: [],
+      dishCards: [],
+      restaurantCards: [],
     };
 
     setMessages((prev) => [...prev, userMsg, assistantPlaceholder]);
@@ -217,12 +178,30 @@ export default function HomePage() {
                   : m,
               ),
             );
+          } else if (ev.type === 'dish_cards' && Array.isArray(ev.dishes)) {
+            const dishes = ev.dishes as ShownDishCard[];
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, dishCards: dishes } : m)),
+            );
+          } else if (ev.type === 'restaurant_cards' && Array.isArray(ev.restaurants)) {
+            const restaurants = ev.restaurants as ShownRestaurantCard[];
+            setMessages((prev) =>
+              prev.map((m) => (m.id === assistantId ? { ...m, restaurantCards: restaurants } : m)),
+            );
           } else if (ev.type === 'done') {
             if (ev.sessionId) setActiveSessionId(ev.sessionId);
             setMessages((prev) =>
               prev.map((m) =>
                 m.id === assistantId
-                  ? { ...m, previewCard: ev.previewCard, placedOrder: ev.placedOrder }
+                  ? {
+                      ...m,
+                      previewCard: ev.previewCard,
+                      placedOrder: ev.placedOrder,
+                      dishCards: Array.isArray(ev.dishCards) ? ev.dishCards : m.dishCards,
+                      restaurantCards: Array.isArray(ev.restaurantCards)
+                        ? ev.restaurantCards
+                        : m.restaurantCards,
+                    }
                   : m,
               ),
             );
@@ -282,6 +261,19 @@ export default function HomePage() {
     recognition.start();
   }
 
+  async function handleQuickAddDish(dish: ShownDishCard) {
+    try {
+      const updated = await apiFetch<CartView>('/api/cart/items', {
+        method: 'POST',
+        body: JSON.stringify({ dishId: dish.dishId, quantity: 1 }),
+      });
+      setCart(updated);
+      flashNotice('ok', `Added ${dish.name} (₹${dish.priceInr}) to cart`);
+    } catch (err) {
+      flashNotice('err', err instanceof Error ? err.message : 'Blocked by cart guardrail.');
+    }
+  }
+
   async function handleCartQty(dishId: string, quantity: number) {
     try {
       const updated = await apiFetch<CartView>(`/api/cart/items/${dishId}`, {
@@ -290,7 +282,7 @@ export default function HomePage() {
       });
       setCart(updated);
     } catch (err) {
-      alert(err instanceof Error ? err.message : 'Blocked by cart guardrail.');
+      flashNotice('err', err instanceof Error ? err.message : 'Blocked by cart guardrail.');
     }
   }
 
@@ -332,167 +324,12 @@ export default function HomePage() {
 
   if (!user) {
     return (
-      <div className="flex min-h-screen items-center justify-center px-4 py-10">
-        <div className="w-full max-w-md rounded-3xl border border-[#e6dfd3] bg-white p-7 shadow-sm">
-          <div className="flex items-center gap-2.5">
-            <div className="flex h-10 w-10 items-center justify-center rounded-2xl bg-[#e85d2a] text-white">
-              <Sparkles className="h-5 w-5" />
-            </div>
-            <div>
-              <h1 className="text-lg font-bold tracking-tight text-[#171614]">Twiggy Genie</h1>
-              <p className="text-xs text-[#5c574f]">
-                Safe AI food ordering across 6 Indian cities · MCP v2 Native
-              </p>
-            </div>
-          </div>
-
-          <div className="mt-5 grid grid-cols-2 rounded-xl bg-[#f3efe7] p-1 text-xs font-semibold">
-            <button
-              type="button"
-              onClick={() => setAuthMode('signup')}
-              className={`rounded-lg py-2 transition ${
-                authMode === 'signup' ? 'bg-white text-[#171614] shadow-2xs' : 'text-[#5c574f]'
-              }`}
-            >
-              Create Account
-            </button>
-            <button
-              type="button"
-              onClick={() => setAuthMode('login')}
-              className={`rounded-lg py-2 transition ${
-                authMode === 'login' ? 'bg-white text-[#171614] shadow-2xs' : 'text-[#5c574f]'
-              }`}
-            >
-              Sign In
-            </button>
-          </div>
-
-          <form onSubmit={handleAuthSubmit} className="mt-4 space-y-3 text-xs">
-            {authMode === 'signup' && (
-              <div>
-                <label className="font-semibold text-[#5c574f]">Full Name</label>
-                <input
-                  required
-                  value={name}
-                  onChange={(e) => setName(e.target.value)}
-                  placeholder="Aarav Sharma"
-                  className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-3 py-2"
-                />
-              </div>
-            )}
-
-            <div>
-              <label className="font-semibold text-[#5c574f]">Email</label>
-              <input
-                required
-                type="email"
-                value={email}
-                onChange={(e) => setEmail(e.target.value)}
-                placeholder="aarav@example.com"
-                className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-3 py-2"
-              />
-            </div>
-
-            <div>
-              <label className="font-semibold text-[#5c574f]">Password</label>
-              <input
-                required
-                type="password"
-                minLength={6}
-                value={password}
-                onChange={(e) => setPassword(e.target.value)}
-                placeholder="Min 6 characters"
-                className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-3 py-2"
-              />
-            </div>
-
-            {authMode === 'signup' && (
-              <>
-                <div className="grid grid-cols-2 gap-2.5">
-                  <div>
-                    <label className="font-semibold text-[#5c574f]">City</label>
-                    <select
-                      value={city}
-                      onChange={(e) => setCity(e.target.value as UserProfile['city'])}
-                      className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-2.5 py-2"
-                    >
-                      {CITIES.map((c) => (
-                        <option key={c} value={c}>
-                          {c}
-                        </option>
-                      ))}
-                    </select>
-                  </div>
-                  <div>
-                    <label className="font-semibold text-[#5c574f]">Diet</label>
-                    <select
-                      value={diet}
-                      onChange={(e) => setDiet(e.target.value as UserProfile['diet'])}
-                      className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-2.5 py-2"
-                    >
-                      <option value="veg">Vegetarian</option>
-                      <option value="jain">Jain</option>
-                      <option value="eggetarian">Eggetarian</option>
-                      <option value="nonveg">Non-Veg</option>
-                    </select>
-                  </div>
-                </div>
-
-                <div>
-                  <label className="font-semibold text-[#5c574f]">Default Budget (₹)</label>
-                  <input
-                    type="number"
-                    min={100}
-                    value={budget}
-                    onChange={(e) => setBudget(Number(e.target.value))}
-                    className="mt-1 w-full rounded-xl border border-[#dfd6c8] px-3 py-2"
-                  />
-                </div>
-
-                <div>
-                  <label className="font-semibold text-[#5c574f]">Allergens (Hard-Blocked in Code)</label>
-                  <div className="mt-1.5 flex flex-wrap gap-1.5">
-                    {ALLERGENS.map((a) => {
-                      const active = selectedAllergens.includes(a);
-                      return (
-                        <button
-                          key={a}
-                          type="button"
-                          onClick={() =>
-                            setSelectedAllergens((prev) =>
-                              prev.includes(a) ? prev.filter((x) => x !== a) : [...prev, a],
-                            )
-                          }
-                          className={`rounded-full border px-2.5 py-1 text-[11px] font-medium ${
-                            active
-                              ? 'border-red-300 bg-red-100 text-red-900'
-                              : 'border-[#dfd6c8] bg-[#faf8f4] text-[#5c574f]'
-                          }`}
-                        >
-                          {active ? `🚫 ${a}` : a}
-                        </button>
-                      );
-                    })}
-                  </div>
-                </div>
-              </>
-            )}
-
-            {authErr && (
-              <p className="rounded-xl bg-red-50 px-3 py-2 text-xs font-medium text-red-800">
-                {authErr}
-              </p>
-            )}
-
-            <button
-              type="submit"
-              className="w-full rounded-xl bg-[#e85d2a] py-2.5 text-xs font-semibold text-white transition hover:bg-[#cf4c1c]"
-            >
-              {authMode === 'signup' ? 'Start Ordering with Genie' : 'Sign In'}
-            </button>
-          </form>
-        </div>
-      </div>
+      <AuthScreen
+        onAuthenticated={async (authedUser) => {
+          setUser(authedUser);
+          await refreshCommerce();
+        }}
+      />
     );
   }
 
@@ -519,9 +356,7 @@ export default function HomePage() {
             >
               <ShieldCheck className="h-3.5 w-3.5 text-emerald-700" />
               <span className="capitalize">{user.diet}</span>
-              {user.allergens.length > 0 && (
-                <span>· No {user.allergens.join(', ')}</span>
-              )}
+              {user.allergens.length > 0 && <span>· No {user.allergens.join(', ')}</span>}
               <span>· {user.city}</span>
               <span className="font-mono">· ₹{user.defaultBudgetInr}</span>
             </button>
@@ -555,6 +390,21 @@ export default function HomePage() {
           </div>
         </div>
       </header>
+
+      {/* Inline Toast Banner */}
+      {notice && (
+        <div className="mx-auto mt-3 w-full max-w-7xl px-4">
+          <div
+            className={`rounded-xl border px-3.5 py-2 text-xs font-medium ${
+              notice.kind === 'ok'
+                ? 'border-emerald-200 bg-emerald-50 text-emerald-950'
+                : 'border-red-200 bg-red-50 text-red-900'
+            }`}
+          >
+            {notice.text}
+          </div>
+        </div>
+      )}
 
       {/* Workspace Grid */}
       <main className="mx-auto grid w-full max-w-7xl flex-1 grid-cols-1 gap-5 px-4 py-5 lg:grid-cols-12">
@@ -605,7 +455,7 @@ export default function HomePage() {
           </div>
 
           {/* Messages Area */}
-          <div className="flex-1 space-y-4 overflow-y-auto px-5 py-5 max-h-[66vh]">
+          <div className="max-h-[66vh] flex-1 space-y-4 overflow-y-auto px-5 py-5">
             {messages.length === 0 ? (
               <div className="mx-auto max-w-xl py-8 text-center">
                 {contextBanner && (
@@ -618,7 +468,7 @@ export default function HomePage() {
                   What are you craving in {user.city}, {user.name.split(' ')[0]}?
                 </h2>
                 <p className="mt-1.5 text-xs text-[#5c574f]">
-                  Order in English or Hinglish. Every allergen, diet, same-city, budget, and prompt-injection check runs deterministically in code.
+                  Order in English or Hinglish. Dish cards come straight from verified MCP tool results — zero hallucinated restaurants, and every safety check runs deterministically in code.
                 </p>
 
                 <div className="mt-5 grid grid-cols-1 gap-2 sm:grid-cols-2">
@@ -647,14 +497,34 @@ export default function HomePage() {
                   className={`flex ${m.role === 'user' ? 'justify-end' : 'justify-start'}`}
                 >
                   <div
-                    className={`max-w-[88%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
+                    className={`max-w-[92%] rounded-2xl px-4 py-3 text-sm leading-relaxed ${
                       m.role === 'user'
                         ? 'bg-[#171614] text-white'
                         : 'border border-[#eee7db] bg-white text-[#171614]'
                     }`}
                   >
                     {m.role === 'assistant' && <ToolCallTrace trace={m.toolTrace} />}
-                    <div className="whitespace-pre-wrap">{m.content || (sending ? 'Thinking...' : '')}</div>
+
+                    {m.content ? (
+                      m.role === 'assistant' ? (
+                        <FormattedMessage content={m.content} />
+                      ) : (
+                        <div className="whitespace-pre-wrap">{m.content}</div>
+                      )
+                    ) : sending ? (
+                      <span className="text-xs text-[#7c7468]">Checking verified menus via MCP...</span>
+                    ) : null}
+
+                    {m.role === 'assistant' && (
+                      <DishCards
+                        dishes={m.dishCards}
+                        restaurants={m.restaurantCards}
+                        disabled={sending}
+                        onQuickAdd={handleQuickAddDish}
+                        onInspectRestaurant={(r) => void sendMessage(`Show me the menu for ${r.name}`)}
+                      />
+                    )}
+
                     {m.role === 'assistant' && <GuardrailShield events={m.guardrailEvents} />}
 
                     {/* Inline Explicit Confirmation CTA when preview_order ran */}
@@ -693,6 +563,17 @@ export default function HomePage() {
                         </button>
                       </div>
                     )}
+
+                    {/* Confirmed Order Pill */}
+                    {m.role === 'assistant' && m.placedOrder && (
+                      <div className="mt-3 flex items-center gap-2 rounded-xl border border-emerald-200 bg-emerald-50 px-3 py-2 text-xs font-semibold text-emerald-950">
+                        <CheckCircle2 className="h-4 w-4 shrink-0 text-emerald-700" />
+                        <span>
+                          Order {m.placedOrder.id ?? m.placedOrder.orderId} confirmed · ₹
+                          {m.placedOrder.totalInr} · Live tracker updated →
+                        </span>
+                      </div>
+                    )}
                   </div>
                 </div>
               ))
@@ -724,7 +605,7 @@ export default function HomePage() {
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={sending}
-              placeholder={`Ask Genie in English or Hinglish... ("make it two", "swap paneer for milder")`}
+              placeholder={`Ask Genie in English or Hinglish... ("show spicy dishes", "option 1", "make it two")`}
               className="flex-1 rounded-xl border border-[#dfd6c8] bg-[#faf8f4] px-3.5 py-2.5 text-sm outline-none focus:border-[#e85d2a] focus:bg-white"
             />
             <button
