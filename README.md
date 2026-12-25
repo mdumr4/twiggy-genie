@@ -148,10 +148,16 @@ sequenceDiagram
 
 ### Web Interface Gallery
 
-| Conversational Ordering, Grounded Dish Cards & Live Cart | Warm Culinary Onboarding & Hard-Blocked Safety Profile |
+| Conversational Ordering, Grounded Dish Cards & Live Cart | MCP Token Vault (Short-Lived Scoped JWTs & Instant Revocation) |
 | :---: | :---: |
-| <img src="./docs/assets/genie-workspace.jpg" alt="Twiggy Genie Main Workspace" width="100%" /> | <img src="./docs/assets/genie-auth.jpg" alt="Twiggy Genie Auth & Safety Profile" width="100%" /> |
-| *Grounded dish cards straight from `search_dishes`, active code-enforced limits (`Max ₹350 · ≤ 30m`), inline cryptographic Order Preview, and live SSE trackers.* | *City, diet (`veg`/`jain`/`eggetarian`/`nonveg`), default budget, and hard-blocked allergen setup persisted directly into PostgreSQL.* |
+| <img src="./docs/assets/genie-workspace.jpg" alt="Twiggy Genie Main Workspace" width="100%" /> | <img src="./docs/assets/mcp-vault.jpg" alt="Twiggy Genie MCP Token Vault Modal" width="100%" /> |
+| *Grounded dish cards straight from `search_dishes`, active code-enforced limits (`Max ₹350 · ≤ 30m`), inline cryptographic Order Preview, and live SSE trackers.* | *Mint least-privilege, short-lived MCP Bearer tokens (`browse`, `cart`, `full`), copy ready-to-paste client configs, inspect audit logs, or revoke instantly.* |
+
+<p align="center">
+  <img src="./docs/assets/genie-auth.jpg" alt="Twiggy Genie Auth & Safety Profile" width="68%" />
+  <br />
+  <em>Warm Culinary Onboarding: city, diet (<code>veg</code> / <code>jain</code> / <code>eggetarian</code> / <code>nonveg</code>), default budget, and hard-blocked allergens persisted into PostgreSQL.</em>
+</p>
 
 ### Live External MCP Proof (Direct Order Placed from Antigravity via `twiggy-genie_genie`)
 
