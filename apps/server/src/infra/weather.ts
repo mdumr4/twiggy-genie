@@ -92,38 +92,38 @@ export async function getContextualSuggestions(
   if (weather.isRainy) {
     headline = `Rainy in ${city}${weather.temperatureC !== null ? ` (${Math.round(weather.temperatureC)}°C)` : ''} — craving something hot & spicy?`;
     prompts.push(
-      'Order something hot and spicy under ₹300 that arrives in 30 minutes',
-      'Bhai barish ho rahi hai, kuch teekha street food ₹250 ke andar mangwa de',
+      'Show me the highest-rated spicy dishes near me',
+      'Order something hot and spicy under ₹350',
     );
   } else if (mealWindow === 'breakfast') {
     headline = `Good morning, ${city} — quick South Indian breakfast?`;
     prompts.push(
-      'Order a light South Indian breakfast under ₹250 arriving within 30 minutes',
-      'Idli sambar or dosa from a top-rated place nearby',
+      'Show me top-rated South Indian breakfast options',
+      'Order a light breakfast under ₹250',
     );
   } else if (mealWindow === 'lunch') {
     headline = `Lunchtime in ${city}${weather.temperatureC !== null ? ` · ${Math.round(weather.temperatureC)}°C` : ''}`;
     prompts.push(
-      'Order something spicy under ₹300 that arrives in 30 minutes',
-      'Get me a light lunch under ₹350 from a highly rated restaurant',
+      'Show me the highest-rated spicy dishes near me',
+      'Order a lunch under ₹350 from a top-rated kitchen',
     );
   } else if (mealWindow === 'evening_snacks') {
     headline = `Chai-time snacks in ${city}`;
     prompts.push(
-      'Show me spicy Street Food or South Indian dishes under ₹300 arriving fast',
-      'Bhai shaam ke liye kuch chatpata ₹250 ke andar bhej de',
+      'Show me spicy Street Food or South Indian dishes nearby',
+      'Order a quick snack under ₹250',
     );
   } else if (mealWindow === 'late_night') {
     headline = `Late-night cravings in ${city}${weather.temperatureC !== null ? ` · ${Math.round(weather.temperatureC)}°C` : ''}`;
     prompts.push(
-      'Something quick and spicy under ₹300 arriving within 30 minutes',
-      'Show me open late-night comfort food nearby',
+      'Show me the highest-rated spicy dishes near me',
+      'Order a comfort meal under ₹350',
     );
   } else {
     headline = `Dinner time in ${city}${weather.temperatureC !== null ? ` · ${Math.round(weather.temperatureC)}°C` : ''}`;
     prompts.push(
-      'A dinner under ₹350 arriving within 30 minutes',
-      'Something spicy under ₹300, fast delivery',
+      'Show me the highest-rated dinner options near me',
+      'Order a dinner under ₹350',
     );
   }
 

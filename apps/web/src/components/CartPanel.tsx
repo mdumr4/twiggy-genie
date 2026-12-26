@@ -62,9 +62,9 @@ export function CartPanel({
             <button
               type="button"
               onClick={onClearConstraints}
-              className="text-[10px] underline hover:text-[var(--accent)]"
+              className="rounded-full border border-[var(--amber-border)] bg-[var(--surface-1)] px-2.5 py-0.5 text-[10px] font-semibold text-[var(--accent)] transition hover:bg-[var(--accent)] hover:text-white"
             >
-              Clear
+              Clear limits
             </button>
           </div>
           <div className="mt-1.5 flex flex-wrap gap-1.5">

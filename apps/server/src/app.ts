@@ -455,7 +455,7 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
       }
 
       // Accept user-chosen live GPS or neighborhood coordinates when inside the city's ~16 km kitchen zone
-      let locationChanged = body.city !== undefined;
+      let locationChanged = body.city !== undefined || body.address !== undefined;
       if (
         typeof body.lat === 'number' &&
         typeof body.lng === 'number' &&
@@ -470,6 +470,15 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
           locationChanged = true;
         } else {
           // Snap outer-metro coordinates to the city's kitchen hub so demo ETAs stay realistic
+          patch.lat = CITY_DEFAULTS[targetCity].lat;
+          patch.lng = CITY_DEFAULTS[targetCity].lng;
+          locationChanged = true;
+        }
+      } else {
+        // Also heal previously saved outer-metro coordinates (e.g. Hoskote) when user saves profile
+        const existingDLat = Math.abs(userOrRes.lat - CITY_DEFAULTS[targetCity].lat);
+        const existingDLng = Math.abs(userOrRes.lng - CITY_DEFAULTS[targetCity].lng);
+        if (existingDLat > 0.16 || existingDLng > 0.16) {
           patch.lat = CITY_DEFAULTS[targetCity].lat;
           patch.lng = CITY_DEFAULTS[targetCity].lng;
           locationChanged = true;

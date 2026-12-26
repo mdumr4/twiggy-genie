@@ -172,22 +172,27 @@ export class McpAgentExecutor {
     return ` OVER-BUDGET WARNING: Total ₹${prevParsed.cart?.totalInr} exceeds your profile budget of ₹${prevParsed.cart?.budgetInr} — explicitly inform the user and ask if they still want to proceed!`;
   }
 
-  private async persistConstraintsIfAny(plan: AgentActionPlan): Promise<void> {
+  private async persistConstraintsIfAny(
+    plan: AgentActionPlan,
+    includeSoftCaps = true,
+  ): Promise<void> {
     if (plan.clearConstraints) {
       await this.call('set_cart_constraints', { clear: true });
     }
-    // Only persist max_total_inr when quantity is single/unspecified (avoid conflating per-dish price with multi-qty cart total)
-    const persistMaxTotal = plan.maxPrice !== undefined && (!plan.quantity || plan.quantity <= 1);
+    // Only persist soft price/ETA caps when an exact unrelaxed match is being added (never poison cart on zero-match/relaxed searches!)
+    const persistMaxTotal =
+      includeSoftCaps && plan.maxPrice !== undefined && (!plan.quantity || plan.quantity <= 1);
+    const persistMaxEta = includeSoftCaps && plan.maxEtaMinutes !== undefined;
     const hasConstraint =
       persistMaxTotal ||
-      plan.maxEtaMinutes !== undefined ||
+      persistMaxEta ||
       (plan.allergensMentioned && plan.allergensMentioned.length > 0) ||
       plan.dietMentioned !== undefined;
     if (!hasConstraint) return;
 
     const payload: Record<string, unknown> = {};
     if (persistMaxTotal) payload.max_total_inr = plan.maxPrice;
-    if (plan.maxEtaMinutes !== undefined) payload.max_eta_minutes = plan.maxEtaMinutes;
+    if (persistMaxEta) payload.max_eta_minutes = plan.maxEtaMinutes;
     if (plan.allergensMentioned && plan.allergensMentioned.length > 0) {
       payload.extra_allergens = plan.allergensMentioned;
     }
@@ -618,7 +623,8 @@ export class McpAgentExecutor {
 
     // 8. ORDER (Imperative — Smart Split: auto-add best safe match + preview + runner-up swap cards!)
     const { plan, resolvedDishId } = decision;
-    await this.persistConstraintsIfAny(plan);
+    // Persist safety constraints (allergens, diet, clear) immediately; defer soft price/ETA caps until an exact match succeeds!
+    await this.persistConstraintsIfAny(plan, false);
 
     // 8a. Named restaurant check ("order from Spice House 7, whatever they recommend")
     if (plan.restaurantQuery && !resolvedDishId) {
@@ -733,7 +739,8 @@ export class McpAgentExecutor {
       };
     }
 
-    // Case D: Exact feasible match found! Auto-add top match + preview_order + show runner-ups!
+    // Case D: Exact feasible match found! Persist soft caps (maxPrice/maxEta) ONLY now, then add + preview!
+    await this.persistConstraintsIfAny(plan, true);
     const topMatch = search.dishes[0]!;
     const qty = plan.quantity ?? 1;
     const addRes = await this.call('add_to_cart', { dish_id: topMatch.dishId, quantity: qty });

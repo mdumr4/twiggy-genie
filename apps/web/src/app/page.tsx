@@ -125,8 +125,23 @@ export default function HomePage() {
     const res = await apiFetch<{ messages: ChatMessageItem[] }>(
       `/api/chat/sessions/${sessionId}/messages`,
     );
+    // Rehydrate verified dishCards from persisted toolTrace so old chats still display clickable DishCards
+    const hydrated = res.messages.map((m) => {
+      if (m.role !== 'assistant' || (m.dishCards && m.dishCards.length > 0)) return m;
+      const trace = m.toolTrace ?? [];
+      for (let i = trace.length - 1; i >= 0; i -= 1) {
+        const raw = trace[i]?.rawResult as any;
+        if (Array.isArray(raw?.dishes) && raw.dishes.length > 0) {
+          return { ...m, dishCards: raw.dishes.slice(0, 6) };
+        }
+        if (Array.isArray(raw?.safeAlternatives) && raw.safeAlternatives.length > 0) {
+          return { ...m, dishCards: raw.safeAlternatives.slice(0, 4) };
+        }
+      }
+      return m;
+    });
     setActiveSessionId(sessionId);
-    setMessages(res.messages);
+    setMessages(hydrated);
   }
 
   async function sendMessage(
@@ -525,35 +540,43 @@ export default function HomePage() {
 
                 <div className="mt-7 grid w-full max-w-2xl grid-cols-1 gap-2.5 sm:grid-cols-2">
                   {[
-                    ...(contextBanner?.suggestedPrompts ?? []),
-                    'Order something spicy under ₹300 that arrives in 30 minutes',
-                    'Bhai ₹250 ke andar kuch teekha mangwa de, jaldi chahiye',
-                  ]
-                    .slice(0, 4)
-                    .map((prompt, idx) => (
-                      <button
-                        key={prompt}
-                        type="button"
-                        onClick={() => sendMessage(prompt)}
-                        className="group flex items-start gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3.5 text-left text-xs font-medium text-[var(--ink-primary)] shadow-2xs transition duration-150 hover:-translate-y-0.5 hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]/40"
-                      >
-                        <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] transition group-hover:bg-[var(--accent)] group-hover:text-white">
-                          <Flame className="h-3.5 w-3.5" />
+                    {
+                      label: 'Browse Menu',
+                      prompt:
+                        contextBanner?.suggestedPrompts?.[0] ??
+                        'Show me the highest-rated spicy dishes near me',
+                    },
+                    {
+                      label: 'Quick Order',
+                      prompt:
+                        contextBanner?.suggestedPrompts?.[1] ?? 'Order a comfort meal under ₹350',
+                    },
+                    {
+                      label: 'Hinglish',
+                      prompt: 'Bhai ₹300 ke andar kuch teekha mangwa de',
+                    },
+                    {
+                      label: 'My Usual',
+                      prompt: 'What are my usual favorites or top-rated picks?',
+                    },
+                  ].map(({ label, prompt }) => (
+                    <button
+                      key={prompt}
+                      type="button"
+                      onClick={() => sendMessage(prompt)}
+                      className="group flex items-start gap-2.5 rounded-2xl border border-[var(--border-subtle)] bg-[var(--surface-1)] p-3.5 text-left text-xs font-medium text-[var(--ink-primary)] shadow-2xs transition duration-150 hover:-translate-y-0.5 hover:border-[var(--accent-border)] hover:bg-[var(--accent-soft)]/40"
+                    >
+                      <span className="mt-0.5 flex h-6 w-6 shrink-0 items-center justify-center rounded-lg bg-[var(--accent-soft)] text-[var(--accent)] transition group-hover:bg-[var(--accent)] group-hover:text-white">
+                        <Flame className="h-3.5 w-3.5" />
+                      </span>
+                      <span className="leading-snug">
+                        <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
+                          {label}
                         </span>
-                        <span className="leading-snug">
-                          <span className="block text-[10px] font-semibold uppercase tracking-wider text-[var(--ink-muted)]">
-                            {idx === 0
-                              ? 'Quick Craving'
-                              : idx === 1
-                                ? 'Budget Pick'
-                                : idx === 2
-                                  ? 'Fast & Spicy'
-                                  : 'Hinglish'}
-                          </span>
-                          <span className="mt-0.5 block">“{prompt}”</span>
-                        </span>
-                      </button>
-                    ))}
+                        <span className="mt-0.5 block">“{prompt}”</span>
+                      </span>
+                    </button>
+                  ))}
                 </div>
               </div>
             ) : (
