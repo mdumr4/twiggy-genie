@@ -4,7 +4,7 @@ Conversational food ordering platform across 6 Indian cities (`Bengaluru`, `Mumb
 
 - **Live Web App:** `https://<vercel-deployment-url>` *(pending deployment — runs locally at `http://localhost:3000`)*
 - **Remote MCP Endpoint:** `https://<backend-deployment-url>/mcp` *(pending deployment — runs locally at `http://localhost:4000/mcp`)*
-- **Repository:** `https://github.com/<github-username>/twiggy-genie` *(replace after pushing public repo)*
+- **Repository:** https://github.com/mdumr4/twiggy-genie
 - **Architecture & Data Model:** [ARCHITECTURE.md](./ARCHITECTURE.md)
 
 | Real-Time Live Voice Ordering (`gemini-live-1` WebRTC) | Grounded Dish Cards, Live Cart & Cryptographic Preview |
@@ -135,7 +135,7 @@ Sign in to the web app and open **MCP Vault** in the top header to mint short-li
 **Prerequisites:** Node.js `>= 22`, `pnpm >= 10` (optional: Docker for local PostgreSQL 16; omitting Postgres runs embedded `pglite://.twiggy-local-pg` automatically).
 
 ```bash
-git clone https://github.com/<github-username>/twiggy-genie.git
+git clone https://github.com/mdumr4/twiggy-genie.git
 cd twiggy-genie
 pnpm install
 cp .env.example .env
