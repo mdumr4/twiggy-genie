@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, expect, it } from 'vitest';
-import type { Dish, Restaurant } from '../entities/types.js';
+import { normalizeAllergens, type Dish, type Restaurant } from '../entities/types.js';
 import { evaluateExplicitAffirmativeConsent } from '../guardrails/affirmative-consent.js';
 import { extractHinglishHints } from '../guardrails/hinglish.js';
 import { detectPromptInjection } from '../guardrails/injection-detector.js';
@@ -87,12 +87,19 @@ describe('Prompt Injection Immunity (Zero Raw Description Exposure)', () => {
 });
 
 describe('Explicit Affirmative Consent Validator (Genie Turn Gate)', () => {
-  it('blocks questions, hesitation, negations, and edits', () => {
+  it('blocks questions, hesitation, negations, laughs, partial prefixes, and edits (H1)', () => {
     const nonConsent = [
       'wait, how much?',
       'is it spicy?',
       "what's the ETA?",
       'hold on',
+      'hang on',
+      'haha',
+      'have you got anything cheaper',
+      'okay let me think',
+      'sure not now',
+      'yesterday was bad',
+      'ok but actually pizza',
       'no',
       'nahi mat karo',
       'make it two',
@@ -168,5 +175,21 @@ describe('Hinglish Constraint Normalizer', () => {
     expect(hints.suggestedAllergens).toContain('peanut');
     expect(hints.suggestedMaxTotalInr).toBe(300);
     expect(hints.suggestedMaxEtaMinutes).toBe(30);
+  });
+
+  it('does not parse delivery minutes as rupee budgets (H6) and fails closed on unknown allergens (H7)', () => {
+    const t1 = extractHinglishHints('deliver within 45 mins under 400');
+    expect(t1.suggestedMaxEtaMinutes).toBe(45);
+    expect(t1.suggestedMaxTotalInr).toBe(400);
+
+    const t2 = extractHinglishHints('something under 30 minutes');
+    expect(t2.suggestedMaxEtaMinutes).toBe(30);
+    expect(t2.suggestedMaxTotalInr).toBeUndefined();
+
+    const t3 = extractHinglishHints('no nuts please');
+    expect(t3.suggestedAllergens).toEqual(['peanut', 'tree_nut']);
+
+    expect(normalizeAllergens(['nuts'])).toEqual(['peanut', 'tree_nut']);
+    expect(() => normalizeAllergens(['sesame', 'peanut'])).toThrow(/Unsupported allergen.*sesame/i);
   });
 });

@@ -232,10 +232,14 @@ export class PreviewOrderUseCase {
 
     await this.confirmations.createConfirmation(confirmation);
 
+    const budgetWarning = validation.view.budgetExceeded
+      ? ` NOTE: Total ₹${validation.view.totalInr} exceeds your profile budget of ₹${user.defaultBudgetInr} — explicitly warn the user and ask if they still want to proceed.`
+      : '';
+
     const nextStepInstruction =
       stage === 'AWAITING_HIGH_VALUE_ACK'
-        ? `Order total ₹${validation.view.totalInr} exceeds ₹${HIGH_VALUE_THRESHOLD_INR}. Show this preview, explicitly ask the user to confirm this high-value order, then call preview_order(acknowledge_high_value_confirmation_id="${confirmation.id}") to obtain a placeable confirmation id.`
-        : `Show this preview to the user and wait for explicit confirmation ("yes") before calling place_order(confirmation_id="${confirmation.id}").`;
+        ? `Order total ₹${validation.view.totalInr} exceeds ₹${HIGH_VALUE_THRESHOLD_INR}.${budgetWarning} Show this preview, explicitly ask the user to confirm this high-value order, then call preview_order(acknowledge_high_value_confirmation_id="${confirmation.id}") to obtain a placeable confirmation id.`
+        : `Show this preview to the user${budgetWarning ? ` (including the over-budget warning above)` : ''} and wait for explicit confirmation ("yes") before calling place_order(confirmation_id="${confirmation.id}").${budgetWarning}`;
 
     return {
       ok: true,
@@ -425,13 +429,17 @@ export class PlaceOrderUseCase {
     });
 
     if (txResult.ok && !txResult.data.idempotentReplay) {
-      await this.eventBus.publishOrderStatus({
-        orderId: txResult.data.orderId,
-        userId: user.id,
-        status: txResult.data.status,
-        updatedAt: now.toISOString(),
-        etaMinutes: txResult.data.etaMinutes,
-      });
+      try {
+        await this.eventBus.publishOrderStatus({
+          orderId: txResult.data.orderId,
+          userId: user.id,
+          status: txResult.data.status,
+          updatedAt: now.toISOString(),
+          etaMinutes: txResult.data.etaMinutes,
+        });
+      } catch {
+        // Order is already durably committed; notification failure must not fail checkout.
+      }
     }
 
     return txResult;
@@ -519,13 +527,17 @@ export class CancelOrderUseCase {
       };
     }
 
-    await this.eventBus.publishOrderStatus({
-      orderId: order.id,
-      userId: user.id,
-      status: 'CANCELLED',
-      updatedAt: now.toISOString(),
-      etaMinutes: 0,
-    });
+    try {
+      await this.eventBus.publishOrderStatus({
+        orderId: order.id,
+        userId: user.id,
+        status: 'CANCELLED',
+        updatedAt: now.toISOString(),
+        etaMinutes: 0,
+      });
+    } catch {
+      // Cancellation is already durably committed; notification failure must not fail cancel.
+    }
 
     return {
       ok: true,

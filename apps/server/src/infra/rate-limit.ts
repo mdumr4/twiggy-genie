@@ -17,11 +17,17 @@ export class SlidingWindowRateLimiter {
     const now = Date.now();
     const cutoff = now - this.windowMs;
 
-    if (this.buckets.size > this.maxKeys) {
+    if (this.buckets.size >= this.maxKeys) {
       for (const [k, times] of this.buckets.entries()) {
         if (times.length === 0 || times[times.length - 1]! < cutoff) {
           this.buckets.delete(k);
         }
+      }
+      // Hard LRU-style bound even when all keys are active (prevents unbounded memory growth)
+      while (this.buckets.size >= this.maxKeys) {
+        const oldestKey = this.buckets.keys().next().value;
+        if (oldestKey === undefined) break;
+        this.buckets.delete(oldestKey);
       }
     }
 

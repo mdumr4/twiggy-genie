@@ -701,7 +701,11 @@ export class PostgresCartRepository implements CartRepository {
       cartRow =
         inserted ?? (await db.select().from(carts).where(eq(carts.userId, userId)).limit(1))[0];
     }
-    const items = await db.select().from(cartItems).where(eq(cartItems.cartId, cartRow.id));
+    const items = await db
+      .select()
+      .from(cartItems)
+      .where(eq(cartItems.cartId, cartRow.id))
+      .orderBy(cartItems.createdAt, cartItems.dishId);
     return {
       id: cartRow.id,
       userId: cartRow.userId,
@@ -1280,11 +1284,12 @@ export class PostgresChatRepository {
 
   async listMessages(sessionId: string, limit = 100) {
     const db = this.handle.db as any;
-    return db
+    const rows = await db
       .select()
       .from(chatMessages)
       .where(eq(chatMessages.sessionId, sessionId))
-      .orderBy(chatMessages.createdAt)
+      .orderBy(desc(chatMessages.createdAt))
       .limit(limit);
+    return rows.reverse();
   }
 }

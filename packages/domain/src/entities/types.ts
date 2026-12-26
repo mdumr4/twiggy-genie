@@ -235,31 +235,60 @@ export function normalizeCity(raw: string | undefined): City {
   throw new Error(`Unsupported city: "${raw}". Supported cities: ${CITIES.join(', ')}.`);
 }
 
-export function normalizeAllergens(raw: readonly string[] | undefined): Allergen[] {
-  if (!raw || raw.length === 0) return [];
+export function parseAllergensStrict(raw: readonly string[] | undefined): {
+  readonly allergens: Allergen[];
+  readonly unsupported: string[];
+} {
+  if (!raw || raw.length === 0) return { allergens: [], unsupported: [] };
   const valid = new Set<string>(ALLERGENS);
   const out = new Set<Allergen>();
+  const unsupported: string[] = [];
+
   for (const item of raw) {
-    const norm = item.trim().toLowerCase().replace(/[\s-]+/g, '_');
+    const trimmed = item.trim();
+    if (!trimmed) continue;
+    const norm = trimmed.toLowerCase().replace(/[\s-]+/g, '_');
+
+    // "nuts" safely covers BOTH peanut and tree_nut (fail-safe!)
+    if (norm === 'nuts' || norm === 'nut') {
+      out.add('peanut');
+      out.add('tree_nut');
+      continue;
+    }
+
     const mapped =
-      norm === 'peanuts' || norm === 'moongfali'
+      norm === 'peanuts' || norm === 'moongfali' || norm === 'mungfali'
         ? 'peanut'
-        : norm === 'tree_nuts' || norm === 'nuts' || norm === 'almond' || norm === 'cashew'
+        : norm === 'tree_nuts' || norm === 'almond' || norm === 'cashew' || norm === 'kaju' || norm === 'badam'
           ? 'tree_nut'
-          : norm === 'eggs'
+          : norm === 'eggs' || norm === 'anda'
             ? 'egg'
-            : norm === 'milk' || norm === 'lactose'
+            : norm === 'milk' || norm === 'lactose' || norm === 'doodh'
               ? 'dairy'
-              : norm === 'prawn' || norm === 'shrimp' || norm === 'prawns'
+              : norm === 'prawn' || norm === 'shrimp' || norm === 'prawns' || norm === 'jhinga'
                 ? 'shellfish'
                 : norm === 'soya' || norm === 'soybean'
                   ? 'soy'
-                  : norm === 'wheat'
+                  : norm === 'wheat' || norm === 'gehun'
                     ? 'gluten'
                     : norm;
+
     if (valid.has(mapped)) {
       out.add(mapped as Allergen);
+    } else {
+      unsupported.push(trimmed);
     }
   }
-  return [...out].sort();
+
+  return { allergens: [...out].sort(), unsupported };
+}
+
+export function normalizeAllergens(raw: readonly string[] | undefined): Allergen[] {
+  const { allergens, unsupported } = parseAllergensStrict(raw);
+  if (unsupported.length > 0) {
+    throw new Error(
+      `Unsupported allergen(s): ${unsupported.join(', ')}. Supported allergens: ${ALLERGENS.join(', ')}.`,
+    );
+  }
+  return allergens;
 }

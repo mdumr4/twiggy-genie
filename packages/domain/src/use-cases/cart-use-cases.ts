@@ -361,10 +361,12 @@ export class UpdateCartItemUseCase {
     }
 
     if (!existing) {
-      return new AddToCartUseCase(this.carts, this.catalog).execute(user, {
-        dishId: input.dishId,
-        quantity: input.quantity,
-      });
+      return {
+        ok: false,
+        errorCode: 'NOT_FOUND',
+        message: `Dish "${input.dishId}" is not in your cart. Use add_to_cart to add a new dish.`,
+        blockedReasons: ['ITEM_NOT_IN_CART'],
+      };
     }
 
     const dish = await this.catalog.getDishById(existing.dishId);
@@ -447,13 +449,49 @@ export class SetCartConstraintsUseCase {
       return { ok: true, data: view };
     }
 
+    if (
+      input.maxTotalInr !== undefined &&
+      (typeof input.maxTotalInr !== 'number' || !Number.isFinite(input.maxTotalInr) || input.maxTotalInr <= 0)
+    ) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INPUT',
+        message: 'max_total_inr must be a positive finite number.',
+        blockedReasons: ['INVALID_MAX_TOTAL'],
+      };
+    }
+
+    if (
+      input.maxEtaMinutes !== undefined &&
+      (typeof input.maxEtaMinutes !== 'number' ||
+        !Number.isFinite(input.maxEtaMinutes) ||
+        input.maxEtaMinutes <= 0)
+    ) {
+      return {
+        ok: false,
+        errorCode: 'INVALID_INPUT',
+        message: 'max_eta_minutes must be a positive finite number.',
+        blockedReasons: ['INVALID_MAX_ETA'],
+      };
+    }
+
     const current = await this.carts.getOrCreateCart(user.id);
-    const normalizedExtra = input.extraAllergens
-      ? normalizeAllergens([
+    let normalizedExtra = current.activeConstraints.extraAllergens;
+    if (input.extraAllergens) {
+      try {
+        normalizedExtra = normalizeAllergens([
           ...(current.activeConstraints.extraAllergens ?? []),
           ...input.extraAllergens,
-        ])
-      : current.activeConstraints.extraAllergens;
+        ]);
+      } catch (err) {
+        return {
+          ok: false,
+          errorCode: 'INVALID_INPUT',
+          message: err instanceof Error ? err.message : 'Unsupported allergen specified.',
+          blockedReasons: ['UNSUPPORTED_ALLERGEN'],
+        };
+      }
+    }
 
     let normalizedDiet = current.activeConstraints.dietOverride;
     if (input.dietOverride !== undefined && input.dietOverride.trim() !== '') {

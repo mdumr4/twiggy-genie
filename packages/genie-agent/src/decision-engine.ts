@@ -106,7 +106,11 @@ export function decideNextAction(
           'Your cart is currently empty — which dish would you like to order two of?',
       };
     }
-    const targetId = plan.targetDishId ?? state.cartDishIds[state.cartDishIds.length - 1]!;
+    const requestedId = plan.targetDishId;
+    const targetId =
+      requestedId && state.cartDishIds.includes(requestedId)
+        ? requestedId
+        : state.cartDishIds[state.cartDishIds.length - 1]!;
     if (plan.action === 'SWAP_ITEM') {
       return { kind: 'SWAP_ITEM', plan, removeDishId: targetId };
     }

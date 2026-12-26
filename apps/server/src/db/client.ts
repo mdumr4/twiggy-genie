@@ -235,6 +235,39 @@ export async function createDatabase(databaseUrl: string): Promise<DatabaseHandl
   });
   const db = drizzlePg(pool, { schema });
 
+  // Single dedicated LISTEN client per server process with in-process fan-out (H5)
+  // Prevents N SSE subscribers from exhausting the 20-connection query pool!
+  const pgListeners = new Map<string, Set<(payload: string) => void>>();
+  let sharedListenClient: import('pg').PoolClient | null = null;
+  let sharedListenPromise: Promise<import('pg').PoolClient> | null = null;
+
+  async function getSharedListenClient(): Promise<import('pg').PoolClient> {
+    if (sharedListenClient) return sharedListenClient;
+    if (!sharedListenPromise) {
+      sharedListenPromise = pool.connect().then((client) => {
+        client.on('notification', (msg: { channel: string; payload?: string }) => {
+          if (!msg.payload) return;
+          const handlers = pgListeners.get(msg.channel);
+          if (!handlers) return;
+          for (const fn of handlers) {
+            try {
+              fn(msg.payload);
+            } catch {
+              // isolate subscriber errors
+            }
+          }
+        });
+        client.on('error', () => {
+          sharedListenClient = null;
+          sharedListenPromise = null;
+        });
+        sharedListenClient = client;
+        return client;
+      });
+    }
+    return sharedListenPromise;
+  }
+
   return {
     db,
     kind: 'postgres',
@@ -246,25 +279,41 @@ export async function createDatabase(databaseUrl: string): Promise<DatabaseHandl
       await pool.query('SELECT pg_notify($1, $2)', [channel, payload]);
     },
     subscribe: async (channel, handler) => {
-      const listenerClient = await pool.connect();
       const safeChannel = channel.replace(/[^a-zA-Z0-9_]/g, '');
-      await listenerClient.query(`LISTEN ${safeChannel}`);
-      const onNotification = (msg: { channel: string; payload?: string }) => {
-        if (msg.channel === safeChannel && msg.payload) {
-          handler(msg.payload);
-        }
-      };
-      listenerClient.on('notification', onNotification);
+      const client = await getSharedListenClient();
+      let set = pgListeners.get(safeChannel);
+      const isFirst = !set || set.size === 0;
+      if (!set) {
+        set = new Set();
+        pgListeners.set(safeChannel, set);
+      }
+      set.add(handler);
+      if (isFirst) {
+        await client.query(`LISTEN ${safeChannel}`);
+      }
       return async () => {
-        listenerClient.off('notification', onNotification);
-        try {
-          await listenerClient.query(`UNLISTEN ${safeChannel}`);
-        } finally {
-          listenerClient.release();
+        const current = pgListeners.get(safeChannel);
+        if (!current) return;
+        current.delete(handler);
+        if (current.size === 0) {
+          pgListeners.delete(safeChannel);
+          if (sharedListenClient) {
+            await sharedListenClient.query(`UNLISTEN ${safeChannel}`).catch(() => {});
+          }
         }
       };
     },
     close: async () => {
+      pgListeners.clear();
+      if (sharedListenClient) {
+        try {
+          sharedListenClient.release();
+        } catch {
+          // ignore
+        }
+        sharedListenClient = null;
+        sharedListenPromise = null;
+      }
       await pool.end();
     },
   };

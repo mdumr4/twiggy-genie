@@ -49,9 +49,16 @@ export class GenieOrchestrator {
       // Fetch live cart snapshot via /mcp (lightweight read) so Step 1 & Step 2 have exact truth
       const cartRes = await executor.call('view_cart', {});
       const cartData = cartRes.parsed ?? { itemCount: 0, totalInr: 0, restaurants: [] };
-      const cartDishIds: string[] = (cartData.restaurants ?? []).flatMap((r: any) =>
-        (r.items ?? []).map((i: any) => i.dishId),
+      const cartItemsSnapshot: Array<{ dishId: string; quantity: number; spiceLevel: number }> = (
+        cartData.restaurants ?? []
+      ).flatMap((r: any) =>
+        (r.items ?? []).map((i: any) => ({
+          dishId: i.dishId,
+          quantity: i.quantity ?? 1,
+          spiceLevel: i.spiceLevel ?? 2,
+        })),
       );
+      const cartDishIds: string[] = cartItemsSnapshot.map((i) => i.dishId);
       const cartSummaryText =
         cartData.itemCount > 0
           ? `${cartData.itemCount} item(s), ₹${cartData.totalInr}: ${(cartData.restaurants ?? [])
@@ -90,9 +97,22 @@ export class GenieOrchestrator {
       });
 
       // =====================================================================
+      // STEP 2.5 — Strict Pre-Execution Gate Reset (H8)
+      // Always disarm previous turn's confirmation BEFORE side effects so any
+      // thrown error can never leave a stale confirmation armed!
+      // =====================================================================
+      if (session.awaitingConfirmationMode !== 'NONE') {
+        await this.chats.updateSessionState(session.id, {
+          pendingConfirmationId: null,
+          pendingHighValueConfirmationId: null,
+          awaitingConfirmationMode: 'NONE',
+        });
+      }
+
+      // =====================================================================
       // STEP 3 — Deterministic MCP Executor + Safe Code Relaxation
       // =====================================================================
-      const outcome = await executor.executeDecision(decision);
+      const outcome = await executor.executeDecision(decision, cartItemsSnapshot);
 
       // Emit 100% grounded UI cards BEFORE streaming narration (zero hallucinated dishes/restaurants!)
       if (outcome.dishCards.length > 0) {
@@ -137,13 +157,15 @@ ${outcome.dishCards.length > 0 ? `GROUNDED DISH CARDS SHOWN:\n${outcome.dishCard
                 streamErr = error;
               },
             });
+            let chunkText = '';
             for await (const delta of streamed.textStream) {
-              replyText += delta;
+              chunkText += delta;
               emit({ type: 'token', text: delta });
             }
             if (streamErr) {
               throw streamErr;
             }
+            replyText = chunkText;
             if (replyText.length > 0) {
               const u = await Promise.race([
                 streamed.usage.catch(() => null),

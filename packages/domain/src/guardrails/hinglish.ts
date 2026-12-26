@@ -60,7 +60,11 @@ export function extractHinglishHints(text: string): ParsedHinglishHints {
   if (/\b(gluten|gehun|wheat)\b/i.test(lower) && /\b(no|mat|bina|without|allergic|allergy|free)\b/i.test(lower)) {
     allergens.add('gluten');
   }
-  if (/\b(tree[\s_-]?nut|nuts|kaju|badam|dry\s+fruit)\b/i.test(lower) && /\b(no|mat|bina|without|allergic|allergy|free)\b/i.test(lower)) {
+  if (/\b(tree[\s_-]?nut|kaju|badam|dry\s+fruit)\b/i.test(lower) && /\b(no|mat|bina|without|allergic|allergy|free)\b/i.test(lower)) {
+    allergens.add('tree_nut');
+  }
+  if (/\bnuts\b/i.test(lower) && /\b(no|mat|bina|without|allergic|allergy|free)\b/i.test(lower)) {
+    allergens.add('peanut');
     allergens.add('tree_nut');
   }
 
@@ -68,8 +72,11 @@ export function extractHinglishHints(text: string): ParsedHinglishHints {
     terms.push('Desserts');
   }
 
-  const budgetMatch = lower.match(/(?:under|below|within|ke\s+andar|max)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})/i)
-    ?? lower.match(/(?:₹|rs\.?)\s*(\d{2,5})\s*(?:ke\s+andar|tak|se\s+kam)/i);
+  const budgetMatch =
+    lower.match(
+      /(?:under|below|within|ke\s+andar|max)\s*(?:₹|rs\.?|inr)?\s*(\d{2,5})(?!\s*(?:min|mins|minutes|hr|hrs|hour|hours|sec|secs|km|m\b))/i,
+    ) ??
+    lower.match(/(?:₹|rs\.?|inr)\s*(\d{2,5})\s*(?:ke\s+andar|tak|se\s+kam)?/i);
   if (budgetMatch?.[1]) {
     const parsed = Number.parseInt(budgetMatch[1], 10);
     if (Number.isFinite(parsed) && parsed > 0) {

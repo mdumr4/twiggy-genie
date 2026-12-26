@@ -53,9 +53,22 @@ export class McpAgentExecutor {
   async call(toolName: string, args: Record<string, unknown>): Promise<{ parsed: any; isError: boolean }> {
     const started = Date.now();
     this.emit({ type: 'tool_call', toolName, args });
-    const rawRes = await this.client.callTool({ name: toolName, arguments: args });
+    let parsed: any;
+    let isError: boolean;
+    try {
+      const rawRes = await this.client.callTool({ name: toolName, arguments: args });
+      const res = parseMcpResult(rawRes);
+      parsed = res.parsed;
+      isError = res.isError;
+    } catch (err) {
+      parsed = {
+        ok: false,
+        error_code: 'TOOL_EXECUTION_ERROR',
+        message: err instanceof Error ? err.message : `${toolName} execution failed.`,
+      };
+      isError = true;
+    }
     const latencyMs = Date.now() - started;
-    const { parsed, isError } = parseMcpResult(rawRes);
 
     let guardrailCode: string | undefined;
     let summary = `${toolName} completed`;
@@ -149,19 +162,26 @@ export class McpAgentExecutor {
     return this.guardrailEvents;
   }
 
+  private budgetSummaryNote(prevParsed: any): string {
+    if (!prevParsed?.budgetExceeded) return '';
+    return ` OVER-BUDGET WARNING: Total ₹${prevParsed.cart?.totalInr} exceeds your profile budget of ₹${prevParsed.cart?.budgetInr} — explicitly inform the user and ask if they still want to proceed!`;
+  }
+
   private async persistConstraintsIfAny(plan: AgentActionPlan): Promise<void> {
     if (plan.clearConstraints) {
       await this.call('set_cart_constraints', { clear: true });
     }
+    // Only persist max_total_inr when quantity is single/unspecified (avoid conflating per-dish price with multi-qty cart total)
+    const persistMaxTotal = plan.maxPrice !== undefined && (!plan.quantity || plan.quantity <= 1);
     const hasConstraint =
-      plan.maxPrice !== undefined ||
+      persistMaxTotal ||
       plan.maxEtaMinutes !== undefined ||
       (plan.allergensMentioned && plan.allergensMentioned.length > 0) ||
       plan.dietMentioned !== undefined;
     if (!hasConstraint) return;
 
     const payload: Record<string, unknown> = {};
-    if (plan.maxPrice !== undefined) payload.max_total_inr = plan.maxPrice;
+    if (persistMaxTotal) payload.max_total_inr = plan.maxPrice;
     if (plan.maxEtaMinutes !== undefined) payload.max_eta_minutes = plan.maxEtaMinutes;
     if (plan.allergensMentioned && plan.allergensMentioned.length > 0) {
       payload.extra_allergens = plan.allergensMentioned;
@@ -300,7 +320,10 @@ export class McpAgentExecutor {
     };
   }
 
-  async executeDecision(decision: ResolvedDecision): Promise<McpExecutionOutcome> {
+  async executeDecision(
+    decision: ResolvedDecision,
+    cartItemsSnapshot: readonly { dishId: string; quantity: number; spiceLevel: number }[] = [],
+  ): Promise<McpExecutionOutcome> {
     const emptyBase = (): McpExecutionOutcome => ({
       toolTrace: this.toolTrace,
       guardrailEvents: this.guardrailEvents,
@@ -336,7 +359,7 @@ export class McpAgentExecutor {
       };
     }
 
-    // 3. CONFIRM HIGH VALUE (>₹2,000) -> Stage-2 preview_order -> place_order
+    // 3. CONFIRM HIGH VALUE (>₹2,000) -> Stage-2 preview_order ONLY (true 2-turn user confirmation!)
     if (decision.kind === 'CONFIRM_HIGH_VALUE_STAGE2') {
       const stage2 = await this.call('preview_order', {
         acknowledge_high_value_confirmation_id: decision.stage1ConfirmationId,
@@ -347,17 +370,13 @@ export class McpAgentExecutor {
           factualSummaryForNarrator: `HIGH_VALUE_STAGE2_FAILED: ${stage2.parsed?.message}`,
         };
       }
-      const placed = await this.call('place_order', { confirmation_id: stage2.parsed.confirmationId });
-      if (!placed.isError) {
-        return {
-          ...emptyBase(),
-          placedOrder: placed.parsed,
-          factualSummaryForNarrator: `HIGH_VALUE_ORDER_PLACED: Order ${placed.parsed.orderId} is now PLACED after two-step >₹2,000 confirmation! Total ₹${placed.parsed.totalInr}, ETA ${placed.parsed.etaMinutes} min.`,
-        };
-      }
       return {
         ...emptyBase(),
-        factualSummaryForNarrator: `ORDER_PLACE_BLOCKED: ${placed.parsed?.message}`,
+        previewCard: stage2.parsed,
+        nextPendingConfirmationId: stage2.parsed.confirmationId,
+        nextPendingHighValueConfirmationId: null,
+        nextAwaitingMode: 'NORMAL',
+        factualSummaryForNarrator: `HIGH_VALUE_ACKNOWLEDGED_FINAL_CONFIRM: High-value threshold (>₹2,000) acknowledged for ₹${stage2.parsed.cart.totalInr} (${stage2.parsed.cart.itemCount} items, ETA ${stage2.parsed.cart.overallEtaMinutes}m, delivering to "${stage2.parsed.deliveryAddress}").${this.budgetSummaryNote(stage2.parsed)} Ask the user ONE final "yes" to place the order.`,
       };
     }
 
@@ -377,7 +396,7 @@ export class McpAgentExecutor {
         nextPendingConfirmationId: isHV ? null : prev.parsed.confirmationId,
         nextPendingHighValueConfirmationId: isHV ? prev.parsed.confirmationId : null,
         nextAwaitingMode: isHV ? 'HIGH_VALUE' : 'NORMAL',
-        factualSummaryForNarrator: `${decision.reason ? `${decision.reason} ` : ''}PREVIEW_READY: Total ₹${prev.parsed.cart.totalInr}, ETA ${prev.parsed.cart.overallEtaMinutes}m, address "${prev.parsed.deliveryAddress}". ${isHV ? 'Exceeds ₹2,000 — explicitly ask user to re-confirm this high-value total!' : 'Ask user to reply "yes" to place the order.'}`,
+        factualSummaryForNarrator: `${decision.reason ? `${decision.reason} ` : ''}PREVIEW_READY: Total ₹${prev.parsed.cart.totalInr}, ETA ${prev.parsed.cart.overallEtaMinutes}m, address "${prev.parsed.deliveryAddress}".${this.budgetSummaryNote(prev.parsed)} ${isHV ? 'Exceeds ₹2,000 — explicitly ask user to re-confirm this high-value total!' : 'Ask user to reply "yes" to place the order.'}`,
       };
     }
 
@@ -397,18 +416,22 @@ export class McpAgentExecutor {
     }
 
     if (decision.kind === 'CANCEL_ORDER') {
-      let targetOrderId = decision.orderId;
-      if (!targetOrderId) {
+      if (!decision.orderId) {
         const latest = await this.call('track_order', {});
-        targetOrderId = latest.parsed?.orderId;
-      }
-      if (!targetOrderId) {
+        const latestId = latest.parsed?.orderId;
+        if (!latestId) {
+          return {
+            ...emptyBase(),
+            factualSummaryForNarrator: 'NO_ORDER_TO_CANCEL: You have no active order to cancel.',
+          };
+        }
         return {
           ...emptyBase(),
-          factualSummaryForNarrator: 'NO_ORDER_TO_CANCEL: You have no active order to cancel.',
+          trackedOrder: latest.parsed,
+          factualSummaryForNarrator: `CONFIRM_CANCEL_ORDER: Ask the user to confirm by specifying order ID "${latestId}" (status: ${latest.parsed.status}, ₹${latest.parsed.totalInr}) before cancelling it.`,
         };
       }
-      const res = await this.call('cancel_order', { order_id: targetOrderId });
+      const res = await this.call('cancel_order', { order_id: decision.orderId });
       return {
         ...emptyBase(),
         cancelledOrder: res.isError ? undefined : res.parsed,
@@ -467,27 +490,47 @@ export class McpAgentExecutor {
         nextAwaitingMode: prev.isError ? 'NONE' : isHV ? 'HIGH_VALUE' : 'NORMAL',
         factualSummaryForNarrator: prev.isError
           ? `CART_UPDATED_BUT_PREVIEW_BLOCKED: ${prev.parsed?.message}`
-          : `CART_UPDATED_AND_PREVIEWED: Quantity set to ${qty}. New total ₹${prev.parsed.cart.totalInr}, ETA ${prev.parsed.cart.overallEtaMinutes}m. Ask user to confirm.`,
+          : `CART_UPDATED_AND_PREVIEWED: Quantity set to ${qty}. New total ₹${prev.parsed.cart.totalInr}, ETA ${prev.parsed.cart.overallEtaMinutes}m.${this.budgetSummaryNote(prev.parsed)} Ask user to confirm.`,
       };
     }
 
     if (decision.kind === 'SWAP_ITEM') {
-      await this.call('update_cart_item', { dish_id: decision.removeDishId, quantity: 0 });
-      const search = await this.searchDishesWithSafeRelaxation(decision.plan);
-      const replacement = search.dishes.find((d) => d.dishId !== decision.removeDishId) ?? search.dishes[0];
+      const removedMeta = cartItemsSnapshot.find((i) => i.dishId === decision.removeDishId);
+      const preservedQty = Math.max(1, removedMeta?.quantity ?? 1);
+      const swapPlan: AgentActionPlan =
+        decision.plan.maxSpice !== undefined && removedMeta && removedMeta.spiceLevel > 0
+          ? {
+              ...decision.plan,
+              maxSpice: Math.min(decision.plan.maxSpice, Math.max(0, removedMeta.spiceLevel - 1)),
+            }
+          : decision.plan;
+
+      // Search for a safe replacement BEFORE removing the existing cart item (non-destructive!)
+      const search = await this.searchDishesWithSafeRelaxation(swapPlan);
+      const replacement =
+        search.dishes.find((d) => d.dishId !== decision.removeDishId) ?? search.dishes[0];
       if (!replacement) {
         return {
           ...emptyBase(),
           dishCards: search.safeAlternatives,
-          factualSummaryForNarrator: `SWAP_NO_MATCH: Removed previous item, but found no replacement matching those filters. Showing safe alternatives.`,
+          factualSummaryForNarrator: `SWAP_NO_MATCH: Kept your existing cart untouched because no safe replacement matched those filters. Showing safe alternatives below.`,
         };
       }
-      const added = await this.call('add_to_cart', { dish_id: replacement.dishId, quantity: 1 });
+      await this.call('update_cart_item', { dish_id: decision.removeDishId, quantity: 0 });
+      const added = await this.call('add_to_cart', {
+        dish_id: replacement.dishId,
+        quantity: preservedQty,
+      });
       if (added.isError) {
+        // Restore previous item on guardrail failure
+        await this.call('add_to_cart', {
+          dish_id: decision.removeDishId,
+          quantity: preservedQty,
+        });
         return {
           ...emptyBase(),
           dishCards: added.parsed?.safe_alternatives ?? search.dishes.slice(0, 3),
-          factualSummaryForNarrator: `SWAP_BLOCKED: ${added.parsed?.message}`,
+          factualSummaryForNarrator: `SWAP_BLOCKED: ${added.parsed?.message} (Restored your previous cart item.)`,
         };
       }
       const prev = await this.call('preview_order', {});
@@ -499,13 +542,12 @@ export class McpAgentExecutor {
         nextPendingConfirmationId: !prev.isError && !isHV ? prev.parsed.confirmationId : null,
         nextPendingHighValueConfirmationId: isHV ? prev.parsed.confirmationId : null,
         nextAwaitingMode: prev.isError ? 'NONE' : isHV ? 'HIGH_VALUE' : 'NORMAL',
-        factualSummaryForNarrator: `SWAPPED_AND_PREVIEWED: Swapped in ${replacement.name} from ${replacement.restaurantName} (₹${replacement.priceInr}, spice ${replacement.spiceLevel}/5). New total ₹${prev.parsed?.cart?.totalInr}. Ask for confirmation.`,
+        factualSummaryForNarrator: `SWAPPED_AND_PREVIEWED: Swapped in ${preservedQty}× ${replacement.name} from ${replacement.restaurantName} (₹${replacement.priceInr} each, spice ${replacement.spiceLevel}/5). New total ₹${prev.parsed?.cart?.totalInr}.${this.budgetSummaryNote(prev.parsed)} Ask for confirmation.`,
       };
     }
 
-    // 7. BROWSE (Exploratory — 0 cart writes!)
+    // 7. BROWSE (Exploratory — strictly 0 cart writes!)
     if (decision.kind === 'BROWSE') {
-      await this.persistConstraintsIfAny(decision.plan);
       if (decision.plan.restaurantQuery) {
         const res = await this.call('search_restaurants', {
           restaurant_query: decision.plan.restaurantQuery,
@@ -717,7 +759,7 @@ export class McpAgentExecutor {
       nextPendingConfirmationId: isHV ? null : prev.parsed.confirmationId,
       nextPendingHighValueConfirmationId: isHV ? prev.parsed.confirmationId : null,
       nextAwaitingMode: isHV ? 'HIGH_VALUE' : 'NORMAL',
-      factualSummaryForNarrator: `ADDED_AND_PREVIEWED: Added ${qty}× ${topMatch.name} from ${topMatch.restaurantName} (₹${topMatch.priceInr} each, spice ${topMatch.spiceLevel}/5, ETA ${topMatch.etaMinutes}m). Cart total ₹${prev.parsed.cart.totalInr}, delivering to ${prev.parsed.deliveryAddress}. ${isHV ? 'Total exceeds ₹2,000 — explicitly ask the user to re-confirm this high-value order!' : 'Ask the user to confirm ("yes") to place the order, or swap with a runner-up option below.'}`,
+      factualSummaryForNarrator: `ADDED_AND_PREVIEWED: Added ${qty}× ${topMatch.name} from ${topMatch.restaurantName} (₹${topMatch.priceInr} each, spice ${topMatch.spiceLevel}/5, ETA ${topMatch.etaMinutes}m). Cart total ₹${prev.parsed.cart.totalInr}, delivering to ${prev.parsed.deliveryAddress}.${this.budgetSummaryNote(prev.parsed)} ${isHV ? 'Total exceeds ₹2,000 — explicitly ask the user to re-confirm this high-value order!' : 'Ask the user to confirm ("yes") to place the order, or swap with a runner-up option below.'}`,
     };
   }
 }

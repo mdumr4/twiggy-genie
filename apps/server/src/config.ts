@@ -30,6 +30,7 @@ export interface AppConfig {
   readonly openAiCompatModel: string | undefined;
   readonly evalLockModel: boolean;
   readonly enableSimulator: boolean;
+  readonly enableDemoAdvance: boolean;
 }
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
@@ -60,13 +61,21 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
         ? 'openai-compatible'
         : 'gemini';
 
+  const databaseUrl =
+    env.DATABASE_URL?.trim() ||
+    (nodeEnv === 'production'
+      ? (() => {
+          throw new Error('DATABASE_URL must be set in production (PGlite fallback is disabled in production).');
+        })()
+      : 'pglite://.twiggy-local-pg');
+
   return {
     nodeEnv,
     port: Number.parseInt(env.PORT ?? '4000', 10) || 4000,
     host: env.HOST ?? '0.0.0.0',
     publicBaseUrl: (env.PUBLIC_BASE_URL ?? 'http://localhost:4000').replace(/\/+$/, ''),
     corsOrigin: env.CORS_ORIGIN ?? 'http://localhost:3000',
-    databaseUrl: env.DATABASE_URL?.trim() || 'pglite://.twiggy-local-pg',
+    databaseUrl,
     redisUrl: env.REDIS_URL?.trim() || undefined,
     jwtSecret,
     llmProvider,
@@ -79,5 +88,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AppConfig {
     openAiCompatModel: env.OPENAI_COMPAT_MODEL?.trim() || undefined,
     evalLockModel: env.EVAL_LOCK_MODEL === 'true',
     enableSimulator: env.DISABLE_SIMULATOR !== 'true' && nodeEnv !== 'test',
+    enableDemoAdvance: env.ENABLE_DEMO_ADVANCE === 'true' || nodeEnv !== 'production',
   };
 }

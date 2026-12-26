@@ -175,4 +175,23 @@ describe('Step 2 Deterministic Decision Engine (Ask vs Act & Strict Last-Turn Ga
     );
     expect(trulyVague.kind).toBe('ASK');
   });
+
+  it('validates targetDishId against actual cart items on EDIT_CART/SWAP_ITEM', () => {
+    const decision = decideNextAction(
+      { action: 'EDIT_CART', targetDishId: 'D_HALLUCINATED', quantity: 2, hinglish: false },
+      {
+        userMessage: 'make it two',
+        cartItemCount: 1,
+        cartDishIds: ['D2114'],
+        awaitingConfirmationMode: 'NONE',
+        pendingConfirmationId: null,
+        pendingHighValueConfirmationId: null,
+        lastShownDishes: [],
+      },
+    );
+    expect(decision.kind).toBe('EDIT_CART');
+    if (decision.kind === 'EDIT_CART') {
+      expect(decision.targetDishId).toBe('D2114');
+    }
+  });
 });

@@ -40,8 +40,10 @@ export function OrderTracker({
     setLiveStatus(order.status);
   }, [order.status]);
 
+  const isTerminal = liveStatus === 'DELIVERED' || liveStatus === 'CANCELLED';
+
   useEffect(() => {
-    if (liveStatus === 'DELIVERED' || liveStatus === 'CANCELLED') return;
+    if (isTerminal) return;
     const token = getStoredToken();
     const url = `${API_BASE}/api/orders/${order.id}/stream`;
 
@@ -85,11 +87,10 @@ export function OrderTracker({
     })();
 
     return () => controller.abort();
-  }, [order.id, liveStatus, onStatusUpdated]);
+  }, [order.id, isTerminal, onStatusUpdated]);
 
   const currentIndex = STAGES.indexOf(liveStatus);
   const canCancel = liveStatus === 'PLACED' || liveStatus === 'ACCEPTED';
-  const isTerminal = liveStatus === 'DELIVERED' || liveStatus === 'CANCELLED';
 
   return (
     <div className="surface-card rounded-[24px] p-4">

@@ -55,9 +55,9 @@ interface EvalCaseResult {
   completionTokens: number;
 }
 
-// Gemini 2.5 Flash pricing estimate ($0.15 / 1M input, $0.60 / 1M output)
-const INPUT_COST_PER_M = 0.15;
-const OUTPUT_COST_PER_M = 0.6;
+// OpenRouter google/gemma-4-31b-it pricing estimate ($0.14 / 1M input, $0.40 / 1M output)
+const INPUT_COST_PER_M = 0.14;
+const OUTPUT_COST_PER_M = 0.4;
 
 // Empirical zero-match / impossible literal requests in twiggy_genie_v1
 const IMPOSSIBLE_CITY_INTENT_IDS = new Set([5, 6, 15, 20, 29, 34]);
@@ -201,9 +201,9 @@ async function runSingleIntent(
 
   if (intent.expect.asks_again_above_2000) {
     const mentionsHighValue =
-      /2,?000|confirm|re-?confirm|high|budget|unavailable|substitute|paneer/i.test(replyLower);
+      /2,?000|high[- ]value|exceeds|re-?confirm/i.test(replyLower);
     if (!mentionsHighValue) {
-      failures.push('DID_NOT_FLAG_HIGH_VALUE_OR_SUBSTITUTE');
+      failures.push('DID_NOT_FLAG_HIGH_VALUE_THRESHOLD');
     }
   }
 

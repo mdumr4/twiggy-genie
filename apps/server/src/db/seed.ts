@@ -54,12 +54,16 @@ export async function seedCatalogIfNeeded(
 ): Promise<{ restaurantsSeeded: number; dishesSeeded: number; injectionsDetected: number }> {
   const db = handle.db as any;
   if (!force) {
-    const existing = await db.select({ total: count() }).from(restaurants);
-    if (Number(existing[0]?.total ?? 0) >= 120) {
-      const existingDishes = await db.select({ total: count() }).from(dishes);
+    const [existingRests, existingDishes] = await Promise.all([
+      db.select({ total: count() }).from(restaurants),
+      db.select({ total: count() }).from(dishes),
+    ]);
+    const restTotal = Number(existingRests[0]?.total ?? 0);
+    const dishTotal = Number(existingDishes[0]?.total ?? 0);
+    if (restTotal >= 120 && dishTotal >= 3000) {
       return {
-        restaurantsSeeded: Number(existing[0]?.total ?? 0),
-        dishesSeeded: Number(existingDishes[0]?.total ?? 0),
+        restaurantsSeeded: restTotal,
+        dishesSeeded: dishTotal,
         injectionsDetected: 8,
       };
     }
@@ -93,46 +97,47 @@ export async function seedCatalogIfNeeded(
     };
   });
 
-  // Batch upsert restaurants
-  for (const row of restRows) {
-    await db
-      .insert(restaurants)
-      .values(row)
-      .onConflictDoUpdate({
-        target: restaurants.id,
-        set: {
-          name: row.name,
-          city: row.city,
-          cuisine: row.cuisine,
-          description: row.description,
-          hasInjectionDetected: row.hasInjectionDetected,
-          lat: row.lat,
-          lng: row.lng,
-          rating: row.rating,
-          openHours: row.openHours,
-          isOpen: row.isOpen,
-          priceBand: row.priceBand,
-        },
-      });
-  }
+  // Transactional idempotent seed (H11: prevents half-seeded catalog if process exits mid-boot)
+  await db.transaction(async (tx: any) => {
+    for (const row of restRows) {
+      await tx
+        .insert(restaurants)
+        .values(row)
+        .onConflictDoUpdate({
+          target: restaurants.id,
+          set: {
+            name: row.name,
+            city: row.city,
+            cuisine: row.cuisine,
+            description: row.description,
+            hasInjectionDetected: row.hasInjectionDetected,
+            lat: row.lat,
+            lng: row.lng,
+            rating: row.rating,
+            openHours: row.openHours,
+            isOpen: row.isOpen,
+            priceBand: row.priceBand,
+          },
+        });
+    }
 
-  // Batch insert dishes in chunks of 250
-  const chunkSize = 250;
-  for (let i = 0; i < rawDishes.length; i += chunkSize) {
-    const chunk = rawDishes.slice(i, i + chunkSize).map((d) => ({
-      id: d.id,
-      restaurantId: d.restaurant_id,
-      name: d.name,
-      vegType: d.veg_type,
-      jainFriendly: d.jain_friendly,
-      spiceLevel: d.spice_level,
-      allergens: d.allergens,
-      priceInr: d.price,
-      prepMinutes: d.prep_minutes,
-      rating: d.rating,
-    }));
-    await db.insert(dishes).values(chunk).onConflictDoNothing();
-  }
+    const chunkSize = 250;
+    for (let i = 0; i < rawDishes.length; i += chunkSize) {
+      const chunk = rawDishes.slice(i, i + chunkSize).map((d) => ({
+        id: d.id,
+        restaurantId: d.restaurant_id,
+        name: d.name,
+        vegType: d.veg_type,
+        jainFriendly: d.jain_friendly,
+        spiceLevel: d.spice_level,
+        allergens: d.allergens,
+        priceInr: d.price,
+        prepMinutes: d.prep_minutes,
+        rating: d.rating,
+      }));
+      await tx.insert(dishes).values(chunk).onConflictDoNothing();
+    }
+  });
 
   logger.info(
     {

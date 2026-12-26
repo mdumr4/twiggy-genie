@@ -55,7 +55,15 @@ async function fetchCityWeather(city: City): Promise<CityContextSuggestion['weat
     weatherCache.set(city, { expiresAt: Date.now() + WEATHER_TTL_MS, data });
     return data;
   } catch {
-    return { temperatureC: null, condition: 'Pleasant', isRainy: false, source: 'fallback' };
+    const fallback: CityContextSuggestion['weather'] = {
+      temperatureC: null,
+      condition: 'Pleasant',
+      isRainy: false,
+      source: 'fallback',
+    };
+    // Negative-cache failures for 60s so Open-Meteo outages never add 3s to every chat turn
+    weatherCache.set(city, { expiresAt: Date.now() + 60_000, data: fallback });
+    return fallback;
   } finally {
     clearTimeout(timeout);
   }
@@ -104,6 +112,12 @@ export async function getContextualSuggestions(
     prompts.push(
       'Show me spicy Street Food or South Indian dishes under ₹300 arriving fast',
       'Bhai shaam ke liye kuch chatpata ₹250 ke andar bhej de',
+    );
+  } else if (mealWindow === 'late_night') {
+    headline = `Late-night cravings in ${city}${weather.temperatureC !== null ? ` · ${Math.round(weather.temperatureC)}°C` : ''}`;
+    prompts.push(
+      'Something quick and spicy under ₹300 arriving within 30 minutes',
+      'Show me open late-night comfort food nearby',
     );
   } else {
     headline = `Dinner time in ${city}${weather.temperatureC !== null ? ` · ${Math.round(weather.temperatureC)}°C` : ''}`;
