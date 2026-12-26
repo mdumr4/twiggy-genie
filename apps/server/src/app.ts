@@ -148,7 +148,7 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   const allowedOrigins = new Set(
     config.corsOrigin
       .split(',')
-      .map((s) => s.trim())
+      .map((s) => s.trim().replace(/\/+$/, ''))
       .filter(Boolean),
   );
   app.use(
@@ -156,7 +156,8 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
     cors({
       origin: (origin) => {
         if (!origin) return '*';
-        if (allowedOrigins.has('*') || allowedOrigins.has(origin)) return origin;
+        const normalizedOrigin = origin.replace(/\/+$/, '');
+        if (allowedOrigins.has('*') || allowedOrigins.has(normalizedOrigin)) return origin;
         if (
           config.nodeEnv !== 'production' &&
           (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:'))
@@ -338,6 +339,8 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
         allergens?: string[];
         city?: string;
         address?: string;
+        lat?: number;
+        lng?: number;
         defaultBudgetInr?: number;
       };
       if (
@@ -362,6 +365,8 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
         allergens: body.allergens,
         city: body.city,
         address: body.address,
+        lat: body.lat,
+        lng: body.lng,
         defaultBudgetInr: body.defaultBudgetInr,
       });
       setCookie(c, SESSION_COOKIE, sessionToken, {

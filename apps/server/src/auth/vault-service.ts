@@ -47,6 +47,8 @@ export class AuthAndVaultService {
     allergens?: readonly string[];
     city?: string;
     address?: string;
+    lat?: number;
+    lng?: number;
     defaultBudgetInr?: number;
   }): Promise<{ user: UserProfile; sessionToken: string }> {
     const existing = await this.users.findByEmailWithPassword(input.email);
@@ -59,6 +61,22 @@ export class AuthAndVaultService {
     const defaults = CITY_DEFAULTS[city];
     const passwordHash = await bcrypt.hash(input.password, 10);
 
+    let lat = defaults.lat;
+    let lng = defaults.lng;
+    if (
+      typeof input.lat === 'number' &&
+      typeof input.lng === 'number' &&
+      Number.isFinite(input.lat) &&
+      Number.isFinite(input.lng)
+    ) {
+      const dLat = Math.abs(input.lat - defaults.lat);
+      const dLng = Math.abs(input.lng - defaults.lng);
+      if (dLat <= 0.16 && dLng <= 0.16) {
+        lat = input.lat;
+        lng = input.lng;
+      }
+    }
+
     const user = await this.users.createUser({
       email: input.email,
       passwordHash,
@@ -67,8 +85,8 @@ export class AuthAndVaultService {
       allergens,
       city,
       address: input.address?.trim() || defaults.address,
-      lat: defaults.lat,
-      lng: defaults.lng,
+      lat,
+      lng,
       defaultBudgetInr: Math.max(100, Math.round(input.defaultBudgetInr ?? 500)),
       isEvalUser: false,
     });

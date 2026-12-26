@@ -2,8 +2,9 @@
 
 Conversational food ordering platform across 6 Indian cities (`Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Pune`, `Chennai`) with a PostgreSQL commerce backend, a stateless MCP SDK v2 server (`/mcp`), code-enforced safety guardrails, and **Genie** — a text and real-time bidirectional multilingual voice agent (English, Hindi, Hinglish & 70+ languages via `gemini-live-1` WebRTC).
 
-- **Live Web App:** `https://<vercel-deployment-url>` *(pending deployment — runs locally at `http://localhost:3000`)*
-- **Remote MCP Endpoint:** `https://<backend-deployment-url>/mcp` *(pending deployment — runs locally at `http://localhost:4000/mcp`)*
+- **Live Web App:** https://twiggy-genie-beryl-omega.vercel.app
+- **Remote MCP Endpoint:** `https://twiggyserver-production-64cab221.up.railway.app/mcp`
+- **Backend Healthcheck:** https://twiggyserver-production-64cab221.up.railway.app/health
 - **Repository:** https://github.com/mdumr4/twiggy-genie
 - **Architecture & Data Model:** [ARCHITECTURE.md](./ARCHITECTURE.md)
 
@@ -38,7 +39,7 @@ Both demo accounts are seeded idempotently by `apps/server/src/db/seed.ts` (pass
 Creates an isolated user with the requested profile (defaults omitted `city` to `Bengaluru`) and returns `{"token": "..."}` (24-hour `full`-scoped Bearer JWT):
 
 ```bash
-curl -X POST http://localhost:4000/api/eval/token \
+curl -X POST https://twiggyserver-production-64cab221.up.railway.app/api/eval/token \
   -H "Content-Type: application/json" \
   -d '{"diet":"veg","allergens":["peanut"],"city":"Bengaluru","budget":500}'
 ```
@@ -61,15 +62,15 @@ Sign in to the web app and open **MCP Vault** in the top header to mint short-li
 
 ### Connecting MCP Inspector, Claude Desktop, or Cursor
 - **MCP Inspector (Streamable HTTP):**
-  - Run `npx @modelcontextprotocol/inspector` → Transport: **Streamable HTTP** → URL: `http://localhost:4000/mcp` (or deployed `https://<backend-host>/mcp`) → Header: `Authorization: Bearer <TOKEN>`.
+  - Run `npx @modelcontextprotocol/inspector` → Transport: **Streamable HTTP** → URL: `https://twiggyserver-production-64cab221.up.railway.app/mcp` (or `http://localhost:4000/mcp` locally) → Header: `Authorization: Bearer <TOKEN>`.
   - CLI verification command (verified against live `/mcp`):
     ```bash
-    npx -y @modelcontextprotocol/inspector --cli http://localhost:4000/mcp \
+    npx -y @modelcontextprotocol/inspector --cli https://twiggyserver-production-64cab221.up.railway.app/mcp \
       --transport http \
       --header "Authorization: Bearer <TOKEN>" \
       --method tools/list
     ```
-- **Claude Custom Connector (Remote MCP):** URL `https://<backend-host>/mcp` with request header `Authorization: Bearer <TOKEN>`.
+- **Claude Custom Connector (Remote MCP):** URL `https://twiggyserver-production-64cab221.up.railway.app/mcp` with request header `Authorization: Bearer <TOKEN>`.
 - **Claude Desktop (`claude_desktop_config.json`) / Cursor via `mcp-remote`:**
   ```json
   {
@@ -78,7 +79,7 @@ Sign in to the web app and open **MCP Vault** in the top header to mint short-li
         "command": "npx",
         "args": [
           "mcp-remote",
-          "https://<backend-host>/mcp",
+          "https://twiggyserver-production-64cab221.up.railway.app/mcp",
           "--header",
           "Authorization: Bearer <TOKEN>"
         ]
