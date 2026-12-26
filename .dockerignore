@@ -1,0 +1,15 @@
+node_modules
+**/node_modules
+.git
+.env
+.env.*
+!.env.example
+.twiggy-local-pg
+**/.twiggy-local-pg
+evals/results
+apps/web/.next
+**/dist
+**/*.log
+*.pem
+*.key
+docs/assets
