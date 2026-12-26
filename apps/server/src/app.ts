@@ -437,19 +437,38 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
         allergens?: string[];
         city?: string;
         address?: string;
+        lat?: number;
+        lng?: number;
         defaultBudgetInr?: number;
       };
       const patch: Record<string, unknown> = {};
       if (body.name !== undefined && body.name.trim()) patch.name = body.name.trim();
       if (body.diet !== undefined) patch.diet = normalizeDiet(body.diet);
       if (body.allergens !== undefined) patch.allergens = normalizeAllergens(body.allergens);
+
+      const targetCity = body.city !== undefined ? normalizeCity(body.city) : userOrRes.city;
       if (body.city !== undefined) {
-        const nextCity = normalizeCity(body.city);
-        patch.city = nextCity;
-        patch.lat = CITY_DEFAULTS[nextCity].lat;
-        patch.lng = CITY_DEFAULTS[nextCity].lng;
-        if (!body.address) patch.address = CITY_DEFAULTS[nextCity].address;
+        patch.city = targetCity;
+        patch.lat = CITY_DEFAULTS[targetCity].lat;
+        patch.lng = CITY_DEFAULTS[targetCity].lng;
+        if (!body.address) patch.address = CITY_DEFAULTS[targetCity].address;
       }
+
+      // Accept user-chosen live GPS or neighborhood coordinates when valid & within ~60 km of targetCity
+      if (
+        typeof body.lat === 'number' &&
+        typeof body.lng === 'number' &&
+        Number.isFinite(body.lat) &&
+        Number.isFinite(body.lng)
+      ) {
+        const dLat = Math.abs(body.lat - CITY_DEFAULTS[targetCity].lat);
+        const dLng = Math.abs(body.lng - CITY_DEFAULTS[targetCity].lng);
+        if (dLat <= 0.6 && dLng <= 0.6) {
+          patch.lat = body.lat;
+          patch.lng = body.lng;
+        }
+      }
+
       if (body.address !== undefined && body.address.trim()) patch.address = body.address.trim();
       if (typeof body.defaultBudgetInr === 'number' && body.defaultBudgetInr >= 50) {
         patch.defaultBudgetInr = Math.round(body.defaultBudgetInr);

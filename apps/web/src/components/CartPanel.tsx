@@ -9,6 +9,7 @@ interface CartPanelProps {
   onUpdateQty: (dishId: string, quantity: number) => void;
   onClearConstraints: () => void;
   onAskPreview: () => void;
+  onChangeLocation: () => void;
 }
 
 export function CartPanel({
@@ -17,6 +18,7 @@ export function CartPanel({
   onUpdateQty,
   onClearConstraints,
   onAskPreview,
+  onChangeLocation,
 }: CartPanelProps) {
   const hasConstraints =
     cart &&
@@ -192,9 +194,18 @@ export function CartPanel({
               <span>Total</span>
               <span className="font-mono">₹{cart.totalInr}</span>
             </div>
-            <div className="flex items-start gap-1.5 pt-1 text-[11px] text-[var(--ink-secondary)]">
-              <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
-              <span className="line-clamp-2">{cart.deliveryAddress}</span>
+            <div className="flex items-start justify-between gap-2 pt-1 text-[11px] text-[var(--ink-secondary)]">
+              <div className="flex min-w-0 items-start gap-1.5">
+                <MapPin className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[var(--accent)]" />
+                <span className="line-clamp-2">{cart.deliveryAddress}</span>
+              </div>
+              <button
+                type="button"
+                onClick={onChangeLocation}
+                className="shrink-0 font-semibold text-[var(--accent)] hover:underline"
+              >
+                Change
+              </button>
             </div>
             <div className="flex items-center gap-1.5 text-[11px] font-medium text-[var(--sage)]">
               <ShieldCheck className="h-3.5 w-3.5" />

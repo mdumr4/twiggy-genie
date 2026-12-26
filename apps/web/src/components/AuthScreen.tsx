@@ -30,7 +30,6 @@ export function AuthScreen({
   const [city, setCity] = useState<UserProfile['city']>('Bengaluru');
   const [diet, setDiet] = useState<UserProfile['diet']>('veg');
   const [selectedAllergens, setSelectedAllergens] = useState<string[]>(['peanut']);
-  const [budget, setBudget] = useState(500);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -47,7 +46,7 @@ export function AuthScreen({
             city,
             diet,
             allergens: selectedAllergens,
-            defaultBudgetInr: budget,
+            defaultBudgetInr: 500,
           }),
         });
         setStoredToken(res.sessionToken);
@@ -178,19 +177,6 @@ export function AuthScreen({
                     <option value="nonveg">Non-Veg</option>
                   </select>
                 </div>
-              </div>
-
-              <div>
-                <label className="font-semibold text-[var(--ink-secondary)]">
-                  Default Budget (₹)
-                </label>
-                <input
-                  type="number"
-                  min={100}
-                  value={budget}
-                  onChange={(e) => setBudget(Number(e.target.value))}
-                  className="mt-1 w-full rounded-xl border border-[var(--border-strong)] bg-[var(--surface-1)] px-3 py-2 text-sm text-[var(--ink-primary)] outline-none focus:border-[var(--accent)]"
-                />
               </div>
 
               <div>

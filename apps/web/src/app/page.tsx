@@ -7,15 +7,12 @@ import {
   Flame,
   KeyRound,
   LogOut,
+  MapPin,
   MessageSquarePlus,
-  Mic,
-  MicOff,
   Send,
   ShieldCheck,
   User as UserIcon,
   UtensilsCrossed,
-  Volume2,
-  VolumeX,
 } from 'lucide-react';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { AuthScreen } from '@/components/AuthScreen';
@@ -61,12 +58,10 @@ export default function HomePage() {
     suggestedPrompts: string[];
   } | null>(null);
 
-  // Modals & voice
+  // Modals & live voice
   const [showVault, setShowVault] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
   const [showLiveVoice, setShowLiveVoice] = useState(false);
-  const [ttsEnabled, setTtsEnabled] = useState(false);
-  const [listening, setListening] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
   const flashNotice = useCallback((kind: 'ok' | 'err', text: string) => {
@@ -219,13 +214,6 @@ export default function HomePage() {
         },
       );
 
-      if (ttsEnabled && finalReply && typeof window !== 'undefined' && 'speechSynthesis' in window) {
-        window.speechSynthesis.cancel();
-        const utter = new SpeechSynthesisUtterance(finalReply.slice(0, 320));
-        utter.lang = 'en-IN';
-        window.speechSynthesis.speak(utter);
-      }
-
       await refreshCommerce();
     } catch (err) {
       setMessages((prev) =>
@@ -238,31 +226,6 @@ export default function HomePage() {
     } finally {
       setSending(false);
     }
-  }
-
-  function handleVoiceToggle() {
-    if (typeof window === 'undefined') return;
-    const SpeechRec =
-      (window as any).SpeechRecognition || (window as any).webkitSpeechRecognition;
-    if (!SpeechRec) return;
-    if (listening) {
-      setListening(false);
-      return;
-    }
-    const recognition = new SpeechRec();
-    recognition.lang = 'en-IN';
-    recognition.interimResults = false;
-    setListening(true);
-    recognition.onresult = (event: any) => {
-      const transcript = event.results?.[0]?.[0]?.transcript;
-      if (transcript) {
-        setInput(transcript);
-      }
-      setListening(false);
-    };
-    recognition.onerror = () => setListening(false);
-    recognition.onend = () => setListening(false);
-    recognition.start();
   }
 
   async function handleQuickAddDish(dish: ShownDishCard) {
@@ -398,21 +361,22 @@ export default function HomePage() {
             <button
               type="button"
               onClick={() => setShowProfile(true)}
-              className="group inline-flex items-center gap-2 rounded-full border border-white/[0.12] bg-white/[0.07] px-3.5 py-1.5 text-xs font-medium text-[#f5ede2] transition duration-150 hover:border-white/25 hover:bg-white/[0.12]"
-              title="Edit safety profile, city & default budget"
+              className="group inline-flex items-center gap-2 rounded-full border border-white/[0.12] bg-white/[0.07] px-3.5 py-1.5 text-xs font-medium text-[#f5ede2] transition duration-150 hover:border-white/25 hover:bg-white/[0.12] focus-visible:ring-2 focus-visible:ring-[#ffab86]"
+              title="Change delivery location, diet, or allergens"
             >
+              <MapPin className="h-3.5 w-3.5 text-[#ffab86]" />
+              <span className="max-w-[140px] truncate">{user.city}</span>
+              <span className="text-white/30">·</span>
               <ShieldCheck className="h-3.5 w-3.5 text-[#7fd8a8]" />
               <span className="capitalize">{user.diet}</span>
               {user.allergens.length > 0 && (
                 <>
-                  <span className="text-white/30">·</span>
-                  <span className="text-[#f7c9b6]">No {user.allergens.join(', ')}</span>
+                  <span className="hidden text-white/30 sm:inline">·</span>
+                  <span className="hidden text-[#f7c9b6] sm:inline">
+                    No {user.allergens.join(', ')}
+                  </span>
                 </>
               )}
-              <span className="hidden text-white/30 sm:inline">·</span>
-              <span className="hidden sm:inline">{user.city}</span>
-              <span className="text-white/30">·</span>
-              <span className="font-mono text-[11px] text-[#f5d5a7]">₹{user.defaultBudgetInr}</span>
             </button>
 
             <button
@@ -495,34 +459,15 @@ export default function HomePage() {
                 </button>
               ))}
             </div>
-            <div className="flex shrink-0 items-center gap-1.5">
-              <button
-                type="button"
-                onClick={() => setShowLiveVoice((v) => !v)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition duration-150 ${
-                  showLiveVoice
-                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-2xs'
-                    : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white'
-                }`}
-                title="Start real-time bidirectional Gemini Live voice call"
-              >
-                <AudioLines className="h-3.5 w-3.5" />
-                <span>Live Voice</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setTtsEnabled((v) => !v)}
-                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium transition duration-150 ${
-                  ttsEnabled
-                    ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                    : 'border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-                }`}
-                title="Toggle Speech Output (TTS)"
-              >
-                {ttsEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-                <span className="hidden sm:inline">Voice Out</span>
-              </button>
-            </div>
+            <button
+              type="button"
+              onClick={() => setShowProfile(true)}
+              className="hidden shrink-0 items-center gap-1.5 rounded-full border border-[var(--border-subtle)] bg-[var(--surface-1)] px-3 py-1.5 text-[11px] font-medium text-[var(--ink-secondary)] transition hover:border-[var(--accent-border)] hover:text-[var(--ink-primary)] sm:inline-flex"
+              title="Change delivery location or use live GPS"
+            >
+              <MapPin className="h-3 w-3 text-[var(--accent)]" />
+              <span className="max-w-[180px] truncate">{user.address}</span>
+            </button>
           </div>
 
           {showLiveVoice && (
@@ -642,7 +587,7 @@ export default function HomePage() {
                             </span>
                           </div>
                           <p className="mt-1 text-[11px] text-[var(--ink-secondary)]">
-                            ETA {m.previewCard.cart?.overallEtaMinutes} min · Locked address:{' '}
+                            ETA {m.previewCard.cart?.overallEtaMinutes} min · Delivering to:{' '}
                             {m.previewCard.deliveryAddress}
                           </p>
                           <button
@@ -685,38 +630,39 @@ export default function HomePage() {
             )}
           </div>
 
-          {/* Anchored Bottom Composer */}
+          {/* Anchored Bottom Composer — Clean Input + Live Voice + Send */}
           <form
             onSubmit={(e) => {
               e.preventDefault();
               void sendMessage(input);
             }}
-            className="flex shrink-0 items-center gap-2.5 border-t border-[var(--border-subtle)] bg-[var(--surface-2)]/50 p-3.5"
+            className="flex shrink-0 items-center gap-2 border-t border-[var(--border-subtle)] bg-[var(--surface-2)]/50 p-3.5"
           >
-            <button
-              type="button"
-              onClick={handleVoiceToggle}
-              className={`flex h-11 w-11 shrink-0 items-center justify-center rounded-xl border transition duration-150 ${
-                listening
-                  ? 'border-[var(--crimson-border)] bg-[var(--crimson-soft)] text-[var(--crimson)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--ink-secondary)] hover:border-[var(--border-strong)] hover:text-[var(--ink-primary)]'
-              }`}
-              title="Voice Ordering (Speech-In)"
-              aria-label="Voice Ordering"
-            >
-              {listening ? <MicOff className="h-4 w-4" /> : <Mic className="h-4 w-4" />}
-            </button>
             <input
               value={input}
               onChange={(e) => setInput(e.target.value)}
               disabled={sending}
-              placeholder='Ask Genie in English or Hinglish... ("show spicy dishes", "option 1", "make it two")'
-              className="h-11 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 text-sm text-[var(--ink-primary)] outline-none transition placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15"
+              placeholder='Ask Genie in English or Hinglish… ("show spicy dishes", "option 1", "make it two")'
+              className="h-11 flex-1 rounded-xl border border-[var(--border-subtle)] bg-[var(--surface-1)] px-4 text-base text-[var(--ink-primary)] outline-none transition placeholder:text-[var(--ink-muted)] focus:border-[var(--accent)] focus:ring-2 focus:ring-[var(--accent)]/15 md:text-sm"
             />
             <button
+              type="button"
+              onClick={() => setShowLiveVoice((v) => !v)}
+              className={`inline-flex h-11 shrink-0 items-center gap-1.5 rounded-xl border px-3.5 text-xs font-semibold transition duration-150 focus-visible:ring-2 focus-visible:ring-[var(--accent)] ${
+                showLiveVoice
+                  ? 'border-[var(--surface-header)] bg-[var(--surface-header)] text-[#ffab86] shadow-xs'
+                  : 'border-[var(--border-strong)] bg-[var(--surface-1)] text-[var(--ink-primary)] hover:border-[var(--accent)] hover:text-[var(--accent)]'
+              }`}
+              title="Talk live with Genie (Gemini Live WebRTC)"
+              aria-label="Talk live with Genie"
+            >
+              <AudioLines className="h-4 w-4" />
+              <span className="hidden sm:inline">{showLiveVoice ? 'Live On' : 'Talk Live'}</span>
+            </button>
+            <button
               type="submit"
-              disabled={sending || !input.trim()}
-              className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-5 text-xs font-semibold text-white shadow-xs transition duration-150 hover:bg-[var(--accent-hover)] disabled:opacity-45"
+              disabled={sending}
+              className="inline-flex h-11 items-center gap-1.5 rounded-xl bg-[var(--accent)] px-5 text-xs font-semibold text-white shadow-xs transition duration-150 hover:bg-[var(--accent-hover)] focus-visible:ring-2 focus-visible:ring-[var(--accent)] disabled:opacity-45"
             >
               <Send className="h-3.5 w-3.5" />
               Send
@@ -732,6 +678,7 @@ export default function HomePage() {
             onUpdateQty={handleCartQty}
             onClearConstraints={handleClearConstraints}
             onAskPreview={() => void sendMessage('Preview my current cart')}
+            onChangeLocation={() => setShowProfile(true)}
           />
 
           {orders.slice(0, 3).map((ord) => (
