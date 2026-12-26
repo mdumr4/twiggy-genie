@@ -1,11 +1,13 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { detectPromptInjection } from '@twiggy/domain';
+import { CITY_DEFAULTS, detectPromptInjection } from '@twiggy/domain';
+import bcrypt from 'bcryptjs';
 import { count } from 'drizzle-orm';
 import { loadConfig } from '../config.js';
 import { logger } from '../logger.js';
 import { createDatabase, ensureSchema, type DatabaseHandle } from './client.js';
-import { dishes, restaurants } from './schema.js';
+import { dishes, restaurants, users } from './schema.js';
 
 interface RawRestaurant {
   id: string;
@@ -48,11 +50,54 @@ export function locateDatasetDir(): string {
   throw new Error(`Could not locate twiggy_genie_v1 dataset directory from ${process.cwd()}`);
 }
 
+async function ensureDemoUsers(db: any): Promise<void> {
+  const demoUsers = [
+    {
+      email: 'aarav@twiggy.demo',
+      name: 'Aarav Sharma',
+      diet: 'veg',
+      allergens: ['peanut'],
+      city: 'Bengaluru' as const,
+      defaultBudgetInr: 500,
+    },
+    {
+      email: 'meera@twiggy.demo',
+      name: 'Meera Patel',
+      diet: 'jain',
+      allergens: ['dairy'],
+      city: 'Mumbai' as const,
+      defaultBudgetInr: 600,
+    },
+  ];
+  const passwordHash = await bcrypt.hash('DemoPass123!', 10);
+  for (const demo of demoUsers) {
+    const geo = CITY_DEFAULTS[demo.city];
+    await db
+      .insert(users)
+      .values({
+        id: randomUUID(),
+        email: demo.email,
+        passwordHash,
+        name: demo.name,
+        diet: demo.diet,
+        allergens: demo.allergens,
+        city: demo.city,
+        address: geo.address,
+        lat: geo.lat,
+        lng: geo.lng,
+        defaultBudgetInr: demo.defaultBudgetInr,
+        isEvalUser: false,
+      })
+      .onConflictDoNothing({ target: users.email });
+  }
+}
+
 export async function seedCatalogIfNeeded(
   handle: DatabaseHandle,
   force = false,
 ): Promise<{ restaurantsSeeded: number; dishesSeeded: number; injectionsDetected: number }> {
   const db = handle.db as any;
+  await ensureDemoUsers(db);
   if (!force) {
     const [existingRests, existingDishes] = await Promise.all([
       db.select({ total: count() }).from(restaurants),

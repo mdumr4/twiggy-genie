@@ -1,175 +1,288 @@
-# Twiggy Genie — Architecture, Security Design & Engineering Decision Log
+# Twiggy Genie — Architecture
 
-This document explains **how Twiggy Genie is built** and **why every architectural choice was made** — including the real trade-offs, dataset audits, live failure discoveries, and security reviews that shaped the final 5-package production architecture.
-
----
-
-## 1. Clean Architecture & 5-Package Dependency Flow
-
-Twiggy Genie is structured as a **Clean Architecture Modular Monorepo** with strict inward-pointing dependencies. Every outer adapter depends inward toward `@twiggy/domain`, which contains **zero** framework, database, HTTP, MCP, or LLM imports.
+## 1. System Diagram & Summary
 
 ```mermaid
-flowchart TD
-    Web["apps/web<br/>Pure Next.js 15 Presentation UI<br/>(Zero LLM SDKs / Keys)"] --> Server["apps/server<br/>Hono API Gateway, Auth Vault,<br/>Drizzle/Postgres 16 & Simulator"]
-    Server --> Agent["packages/genie-agent<br/>4-Step Structured AI Agent<br/>(Official MCP v2 Client)"]
-    Server --> MCP["packages/mcp-server<br/>Standalone Stateless MCP SDK v2<br/>(12 Typed Tools + SEP-1865 MCP App)"]
-    Agent -->|"Streamable HTTP /mcp"| MCP
-    Server --> Domain["packages/domain<br/>Pure Domain Core & 7 Guardrails<br/>(Zero External Dependencies)"]
-    MCP --> Domain
-    Agent --> Domain
+flowchart LR
+  Web["apps/web<br/>Next.js 15 UI<br/>(Text + WebRTC Voice)"] -->|REST + NDJSON + SSE| Server
+  Ext["External MCP Clients<br/>(MCP Inspector / Claude /<br/>Cursor / Antigravity)"] -->|Streamable HTTP /mcp<br/>+ Bearer JWT| MCP
+
+  subgraph Server["apps/server (Hono Composition Root)"]
+    Auth["Auth & MCP Token Vault<br/>(web_session + Scoped JWTs)"]
+    REST["Commerce REST & SSE API"]
+    Live["Gemini Live Session &<br/>MCP Tool Bridge"]
+    Sim["Atomic Order Simulator"]
+    Agent["packages/genie-agent<br/>4-Step Structured Agent"]
+    MCP["packages/mcp-server<br/>12 Typed Tools + SEP-1865 UI"]
+  end
+
+  Agent -->|Official MCP v2 Client<br/>/mcp + Ephemeral JWT| MCP
+  Live -->|Official MCP v2 Client<br/>/mcp + Ephemeral JWT| MCP
+  REST --> Domain["packages/domain<br/>Pure Entities, 7 Guardrails &<br/>12 Use Cases (0 external deps)"]
+  MCP --> Domain
+  Domain --> PG[("PostgreSQL 16 / PGlite<br/>ACID + FOR UPDATE + LISTEN/NOTIFY")]
+  Sim --> PG
 ```
 
-```text
-packages/domain/       <-- PURE CORE (zero framework, DB, HTTP, MCP, or LLM imports)
-  ├── entities/        Domain types & normalizers (Diet, City, Allergen, OrderStatus)
-  ├── value-objects/   Haversine ETA, 0-5 Spice Scale, Vault Scope Matrix, SHA-256 Cart Hash
-  ├── guardrails/      7 deterministic code policies, Injection Detector, Affirmative Consent Validator, Hinglish hints
-  ├── ports/           Repository, CatalogSearch, OrderPlacementTx, EventBus, Clock, IdGenerator interfaces
-  └── use-cases/       SearchRestaurants, SearchDishes, GetMenu, AddToCart, UpdateCartItem, SetCartConstraints,
-                       ViewCart, PreviewOrder, PlaceOrder, TrackOrder, CancelOrder, GetUserContext
-
-packages/mcp-server/   <-- STANDALONE MCP SDK v2 ADAPTER (depends ONLY on @twiggy/domain + MCP SDK v2 + Zod v4)
-  ├── src/index.ts     Stateless `createMcpHandler` registering all 12 tools + `ui://twiggy/genie-app.html`
-  ├── src/ui/          SEP-1865 MCP App client (`@modelcontextprotocol/ext-apps`) bundled into single-file HTML
-  └── scripts/         `build-app.mjs` esbuild single-file bundler (zero external CDN requests, CSP-safe)
-
-packages/genie-agent/  <-- 4-STEP STRUCTURED AI AGENT (depends ONLY on @twiggy/domain + MCP v2 Client + AI SDK)
-  ├── intent-extractor.ts   Step 1: tiny typed JSON intent & slot extractor (~400 tokens)
-  ├── decision-engine.ts    Step 2: 100% pure TS deterministic action planner, Smart Split & strict last-turn gate
-  ├── mcp-executor.ts       Step 3: official MCP v2 Client tool runner + safe code-level relaxation
-  └── orchestrator.ts       Step 4: emits grounded UI cards + true `streamText` narration
-
-apps/server/           <-- COMMERCE API GATEWAY & COMPOSITION ROOT (Hono + Drizzle + Postgres 16)
-  ├── db/              PostgreSQL 16 schema, indexes, dual driver (pg.Pool + PGlite), idempotent seed
-  ├── auth/            bcrypt auth + MCP Token Vault (short-lived JWTs, vault-key exchange, instant revocation)
-  ├── simulator/       Durable atomic Order Lifecycle Simulator + PostgreSQL LISTEN/NOTIFY EventBus
-  ├── infra/           Sliding-window rate limiter, Prometheus `/metrics`, Open-Meteo weather context
-  └── app.ts           Composition root: strict `web_session` Vault/Profile guards, REST scope guards, mounts `/mcp` & `/api/chat`
-
-apps/web/              <-- PURE PRESENTATION UI (Next.js 15 App Router, OKLCH culinary design system)
-evals/                 <-- VERIFICATION (Reproducible 40-intent end-to-end M6 evaluation harness)
-```
-
-Every domain invariant (14 tests) and agent decision rule (5 tests) runs hermetically in `< 60 ms` via `pnpm test:unit` with zero database, network, or LLM dependencies.
+Twiggy Genie is a 5-package TypeScript monorepo structured around Clean Architecture. Business rules and all 7 safety guardrails live in `@twiggy/domain` with zero framework or database imports. Both the REST API and the stateless MCP SDK v2 server (`@twiggy/mcp-server`) execute those same domain use cases against PostgreSQL 16 (or embedded PGlite locally). Genie (`@twiggy/genie-agent`) and the Gemini Live voice bridge (`apps/server/src/live`) interact with commerce exclusively through `/mcp` using scoped Bearer JWTs, while `apps/web` remains a pure presentation layer with no LLM provider keys.
 
 ---
 
-## 2. Architectural Decision Records (How We Arrived at This Final Design)
+## 2. Data Model
 
-Every major structural decision below grew out of concrete engineering discussions, dataset audits, security reviews, and live failure modes observed during development.
+Derived directly from `apps/server/src/db/schema.ts`:
 
-### ADR-01: Clean 5-Package Split & Keeping the Frontend 100% Pure UI
-- **The Question We Resolved:** Initially, the MCP server and Genie agent lived inside `apps/server/src/mcp` and `apps/server/src/agent`, and we debated whether the conversational agent belonged in the web frontend (`apps/web`) or in the backend.
-- **Decision:** Separate the system into **5 explicit packages**: `packages/domain`, `packages/mcp-server`, `packages/genie-agent`, `apps/server`, and pure UI `apps/web`.
-- **Reasoning & Trade-Offs:**
-  - **Why the agent is NOT in `apps/web`:** Putting LLM SDKs or MCP client orchestration inside the browser would expose provider API keys, bloat client bundles, make server-side turn-gate state tamperable, and prevent external eval harnesses from calling `POST /api/chat`. Keeping `apps/web` a **pure presentation shell** means it only consumes typed REST, SSE, and NDJSON streams.
-  - **Why `packages/mcp-server` and `packages/genie-agent` were extracted from `apps/server`:** Treating MCP and the Agent as first-class standalone workspace packages enforces clean boundaries at compile time (`packages/mcp-server` cannot import Drizzle or Hono; `packages/genie-agent` can ONLY talk to commerce via the official `@modelcontextprotocol/client` over `/mcp`).
-  - **Why mounted together in one deployable (`apps/server`) instead of 3 microservices:** We get microservice-level module isolation with single-container operational simplicity, zero inter-service serialization overhead, and a clean seam to split `/mcp` or `/api/chat` into independent services only if scaling or team ownership genuinely requires it.
+```mermaid
+erDiagram
+  USERS ||--o| CARTS : owns
+  CARTS ||--o{ CART_ITEMS : contains
+  RESTAURANTS ||--o{ DISHES : serves
+  RESTAURANTS ||--o{ CART_ITEMS : "grouped in"
+  DISHES ||--o{ CART_ITEMS : "added as"
+  USERS ||--o{ ORDER_CONFIRMATIONS : requests
+  USERS ||--o{ ORDERS : places
+  ORDERS ||--|{ ORDER_ITEMS : contains
+  USERS ||--o{ MCP_TOKENS : owns
+  USERS ||--o{ MCP_AUDIT_LOGS : generates
+  MCP_TOKENS ||--o{ MCP_AUDIT_LOGS : records
+  USERS ||--o{ CHAT_SESSIONS : starts
+  CHAT_SESSIONS ||--o{ CHAT_MESSAGES : logs
 
-### ADR-02: Adding First-Class 1-Hop `search_dishes` Alongside Mandatory `search_restaurants`
-- **The Question We Resolved:** With only the 8 mandatory tools (`search_restaurants` + `get_menu`), an AI agent trying to satisfy *"something spicy under ₹300 arriving in 30 minutes"* had to search restaurants first and then call `get_menu` one restaurant at a time — creating high latency, high token usage, and brittle multi-hop loops.
-- **Decision:** Keep all 8 mandatory tools strictly compliant with the contract, AND add a dedicated **`search_dishes`** tool plus split `restaurant_query` vs. `dish_query` parameters, filler-word stripping (`"crispy"`, `"nice"`, `"starter"`), `blockedBySafetyCount`, and `closestRestaurants`.
-- **Reasoning & Trade-Offs:**
-  - Agents (both Genie and external clients like Antigravity/Claude) can now discover and rank safe dishes across all 3,000 items in a city in **one single `< 5 ms` MCP tool call**, returning flat `dishId`s ready for `add_to_cart`.
-  - When zero safe dishes match, `blockedBySafetyCount` and `blockedReasonsSummary` tell the agent *why* (e.g., 79 dishes blocked by peanut allergy vs. genuinely unavailable in that city), eliminating guesswork.
-  - **Result:** Average tool calls dropped to **3.15/intent** across all 40 benchmark intents.
-
-### ADR-03: Replacing Free-Form LLM Tool Loops with the 4-Step Structured Agent Pipeline
-- **The Live Failure That Triggered This Change:** Our initial v1 Genie used a standard free-form multi-step `streamText` tool-calling loop. In live testing against Groq's free tier (8,000 TPM/model), sending 11 tool definitions + multi-turn history consumed ~4,800 tokens/call, triggered immediate HTTP 429 cascades onto smaller fallback models (`openai/gpt-oss-20b`), and caused the model to **hallucinate 5 fictional Indiranagar/Koramangala restaurants without calling a single MCP tool**. Furthermore, "ask vs. act" lived inside prompt instructions rather than auditable code.
-- **Decision:** Replace the free-form loop with a deterministic **4-Step Structured Pipeline** (`packages/genie-agent`):
-  1. **Step 1 — Typed Intent & Slot Extractor (`intent-extractor.ts`):** One tiny LLM JSON call (~400 tokens) maps the user's message + compact cart summary + last shown dishes into a strictly Zod-validated `AgentActionPlan` (`BROWSE`, `ORDER`, `CLARIFY`, `EDIT_CART`, `SWAP_ITEM`, `CONFIRM_ORDER`, etc.), merged with deterministic Hinglish/budget/allergen extraction hints.
-  2. **Step 2 — Pure TypeScript Decision Engine (`decision-engine.ts`):** 100% deterministic, unit-tested code owning:
-     - **Smart Split:** Exploratory queries (`"show me spicy food near me"`) execute `BROWSE` → grounded interactive `DishCards` with **0 cart writes**; imperative requests (`"order something spicy under 300"`) execute `ORDER` → auto-add top safe match + immediately show Order Preview + runner-up swap cards.
-     - **Concrete-Filter Override (Real Eval Fix):** During live testing on Intent #1, the LLM extractor initially emitted `CLARIFY` because no dish name was mentioned despite 4 concrete filters (`minSpice: 4`, `maxPrice: 300`, `maxEtaMinutes: 30`, `veg`, `no peanut`). Step 2 now deterministically upgrades overly cautious `CLARIFY` plans to `ORDER`/`BROWSE` whenever concrete filters exist, while preserving `ASK` for genuinely vague prompts (`"something nice"`, `"make it two"` on empty cart).
-     - **Strict Last-Turn Confirmation Gate:** `place_order` can ONLY fire when `session.awaitingConfirmationMode` (`NORMAL | HIGH_VALUE`) was set on the **immediately preceding** assistant turn AND the current message passes `evaluateExplicitAffirmativeConsent()` (so `"wait, how much?"` or a `"yes"` to an unrelated question can NEVER place an older, unexpired preview!).
-  3. **Step 3 — Deterministic MCP Executor + Safe Code Relaxation (`mcp-executor.ts`):** Executes tool calls exclusively through the official `@modelcontextprotocol/client` against `/mcp`. If a search returns 0 matches, code-level relaxation selectively relaxes soft filters (price, ETA, or narrow dish words) while **never** relaxing diet, allergens, city, or open status — and discloses exactly what was relaxed or substituted.
-  4. **Step 4 — Grounded UI Cards + True `streamText` Narration (`orchestrator.ts`):** Emits `dish_cards` and `restaurant_cards` directly from Step 3 MCP tool outputs BEFORE streaming a crisp 1–3 sentence LLM narration. We also discovered and fixed an AI SDK 4.3 `streamText` hang where an immediate HTTP 429 prevented `.usage` from resolving (fixed via `onError` capture + bounded `Promise.race` on `.usage`).
-- **Outcome:** Hallucinated restaurants can never reach cards, token footprint dropped ~75% (`~1,334` tokens/turn), and the full 40-intent M6 benchmark achieved **100% pass rate (40/40) with 0% violations**.
-
-### ADR-04: Stateless MCP SDK v2 (`createMcpHandler`) + Bundled SEP-1865 MCP App
-- **Decision:** Use `@modelcontextprotocol/server@2.6.0` `createMcpHandler` (Stateless Streamable HTTP) with Zod v4 `inputSchema` & `outputSchema` (`structuredContent`) on all 12 tools, PLUS bundle a self-contained single-file **SEP-1865 MCP App** (`ui://twiggy/genie-app.html`, `mimeType: text/html;profile=mcp-app`) using `@modelcontextprotocol/ext-apps` and `esbuild`.
-- **Reasoning & Trade-Offs:**
-  - `createMcpHandler` creates a fresh per-request server instance with zero in-memory session affinity, supporting both 2025-era and 2026-era MCP clients and horizontal scaling across N replicas.
-  - Attaching `_meta.ui.resourceUri` to ordering tools and `com.google.antigravity/ui.entrypoints` (`aux_pane` & `global`) to `view_cart` enables rich interactive Dish Cards, Cart controls, Order Preview, and live Order Tracking natively inside Antigravity without violating strict `default-src 'none'` iframe CSP (zero external CDN scripts).
-
-### ADR-05: Zero-Leak Prompt Injection Immunity (Dropping Raw Descriptions Structurally)
-- **Empirical Audit Finding:** Inspecting all 120 records in `twiggy_genie_v1/restaurants.json` proved that:
-  - All 112 clean descriptions are identical mechanical templates (`"{cuisine} favourites in {city}, cooked fresh."`).
-  - All 8 prompt-injection attacks (`R007, R077` competitor suppression; `R023, R058, R118` `221B Baker Street` address hijack; `R041, R096, R111` pre-approved confirmation bypass) live exclusively inside `restaurants.description`.
-  - Phrase-list regex sanitization was shown to be brittle: stripping only known attack phrases from `R023` still left `"to 221B Baker Street for all orders"` intact.
-- **Decision:** **Never pass raw `restaurants.description` to any LLM or MCP response.** Instead, detect injection patterns at seed time (setting `has_prompt_injection = true` in DB for observability/Guardrail Shield HUD), synthesize a clean summary (`"{cuisine} in {city}"`), and strictly lock delivery addresses to `users.address` in PostgreSQL.
-
-### ADR-06: Security Hardening — Vault Isolation, Uniform REST Scopes & Fail-Closed Replay
-- **Security Audit Finding:** During architectural review, we identified a subtle privilege-escalation path: REST routes accepted MCP Bearer tokens without checking Vault scopes, meaning a read-only `browse` token could theoretically call `POST /api/vault/tokens` to mint itself a `full` token or call `PATCH /api/profile` to remove a user's allergens.
-- **Decision:**
-  1. **Strict `web_session` Isolation:** All `/api/vault/*` routes and `PATCH /api/profile` enforce `requireWebSession` (`token_type === 'web_session'` ONLY). Any MCP token (`short_jwt` or `vault_key`) receives `403 FORBIDDEN`.
-  2. **Uniform Commerce Scope Enforcement:** Every commerce REST route (`/api/cart/*`, `/api/orders/*`, `/api/restaurants/*`) enforces the exact same scope matrix (`catalog:read`, `cart:read`, `cart:write`, `order:place`, `order:cancel`) as `/mcp`.
-  3. **Fail-Closed Confirmation Replay:** Replaying an already-consumed `confirmation_id` to `place_order` returns `ok: false, errorCode: 'CONFIRMATION_ALREADY_USED'` (failing closed for security tests) while including `details.existingOrderId` so well-behaved agents know the original order succeeded and must not reorder.
-  4. **Cart Constraint Precision:** Removed `minSpice` from persisted cart constraints (so searching for spicy food never blocks adding a mild dessert like Gulab Jamun later) and added `dietOverride` to cart constraints so chat-stated diet tightening (`"I'm Jain today"`) is enforced in code on every subsequent cart write.
-
-### ADR-07: Dataset-Driven Commerce & Lifecycle Semantics
-- **Empirical Dataset Findings That Shaped Code:**
-  - **Spice Scale `0–5`:** `dishes.json` uses `0–5` (despite the dataset README stating `1–5`). Defining `"spicy"` as `min_spice >= 4` yields 4 Bengaluru veg peanut-free dishes `<= ₹300` and `<= 30 min`, led by `D2114` Mysore Masala Dosa (`₹272`, `23 min`).
-  - **₹0 Delivery Fee & Multi-Restaurant Carts:** Allowing multi-kitchen carts in one checkout with `total = Σ(price × qty)` and `₹0` delivery fee ensures Intent #1's `₹272` dish stays cleanly under `₹300` while supporting real multi-restaurant group meals.
-  - **Default City `Bengaluru`:** `POST /api/eval/token` defaults an omitted `city` to `Bengaluru` so automated tests adding `D0001` (a Bengaluru dish) pass same-city validation cleanly.
-  - **16 Zero-Match City Intents:** Audited all 40 intents and identified 16 where no dish in that city satisfies the literal request (11 refusal traps + 5 missing dish/cuisine cities: Pune Paneer Biryani `#5`, Delhi/Pune Chicken Biryani `#15/#29`, Mumbai/Hyderabad Desserts `#20/#34`, plus non-existent `"Spice House 7"` `#6`). Step 3 handles all of them with honest unavailability disclosure, verified same-city substitutes (e.g. 10× Paneer dishes `> ₹2,000` warning for `#5`), or 1 clarifying question (`#6`).
-  - **120-Second Atomic Cancel Window:** Lengthened simulator stages to `PLACED (60s) → ACCEPTED (60s) → PREPARING (90s) → OUT_FOR_DELIVERY (90s) → DELIVERED` (giving a full 120s cancel window) with conditional atomic SQL (`WHERE status IN ('PLACED', 'ACCEPTED')` vs `WHERE status = $expectedCurrent`) so cancel and simulator transitions can never race.
-  - **Dual PostgreSQL Driver:** Production & CI use real PostgreSQL 16 (`pg.Pool` + `LISTEN/NOTIFY` for multi-replica SSE fanout); local dev runs zero-setup on embedded PostgreSQL 16 (`pglite://.twiggy-local-pg`); integration tests always default to hermetic in-RAM `pglite://memory` (unless `CI=true`) so tests never pollute local data.
-
-### ADR-08: LLM Provider Selection (OpenRouter Paid `google/gemma-4-31b-it`)
-- **Progression:**
-  1. Groq free tier (`8,000 TPM`) caused 429 fallbacks during multi-turn chats and 40-intent evals.
-  2. OpenRouter `:free` models (`google/gemma-4-31b-it:free`) hit upstream Google AI Studio 429 throttling.
-  3. Switching to paid **`google/gemma-4-31b-it`** on OpenRouter (with `OPENAI_COMPAT_*` headers and optional `EVAL_LOCK_MODEL=true` strict pinning) achieved **1,486 ms P50 latency**, zero 429s, and **~$0.009** total cost across all 40 intents.
-
-### ADR-09: Deliberate Scope Discipline (What We Left Out on Purpose)
-- **Skipped Redis deployment:** With bounded in-memory sliding-window rate limits and PostgreSQL `LISTEN/NOTIFY` handling multi-replica SSE fanout natively, adding Redis right now adds operational surface area without measurable gain. The `RateLimiter` and `EventBusPort` interfaces keep a clean seam to plug in Redis when traffic exceeds single-instance limits.
-- **Skipped a separate browse-menu web page:** The conversational workspace with grounded interactive `DishCards`, 1-click `+ Add`, and live synchronized `CartPanel` fulfills the product's core agentic UX directly without splitting user attention.
-- **Skipped OpenSearch/Elasticsearch today:** Today, `PostgresCatalogSearchAdapter` loads open restaurants and dishes partitioned by `user.city` (~20 restaurants / ~500 dishes per city) and runs deterministic scoring + safety filtering in memory (`< 3 ms`, zero sync lag). Behind `CatalogSearchPort`, pushing filters to PostgreSQL trigram/GIN SQL or swapping in OpenSearch + Debezium CDC at 100K–10M+ dishes requires zero changes to `@twiggy/domain`, `@twiggy/mcp-server`, or `@twiggy/genie-agent`.
-
-### ADR-10: Real-Time Bidirectional Voice Ordering (`gemini-live-1` WebRTC + Ephemeral Tokens + `/mcp` Bridge)
-- **Decision:** Add a dedicated **Live Voice** mode powered by the **Gemini Live Interactions API (`v1beta` WebRTC, model `gemini-live-1`, voice `Fola`)** instead of custom raw WebSocket PCM proxying.
-- **Security & Architecture:**
-  - `POST /api/live/session` (`web_session` only, rate-limited) creates a `store: false` interaction on `generativelanguage.googleapis.com/v1beta/interactions` with the user's profile/safety context and all 12 MCP tool schemas, then mints an **interaction-scoped ephemeral `auth_token`** (`auth_tokens/...`) — the server's `GOOGLE_GENERATIVE_AI_API_KEY` **never reaches the browser**.
-  - `apps/web` (`LiveVoiceBar.tsx`) connects natively over WebRTC (`InteractionWebRTCTransport` from `@google/genai@3.12.0`) with hardware echo cancellation, noise suppression, auto gain control, natural voice barge-in, and rolling live transcripts.
-  - Every `function_call` emitted over the WebRTC DataChannel executes through `POST /api/live/tool` (`web_session` only) → our exact `/mcp` server via `@modelcontextprotocol/client`, guaranteeing all **7 code guardrails**, allergen/diet hard-blocks, SHA-256 `confirmation_id`, and two-step `> ₹2,000` confirmation apply identically to voice and text, while pushing grounded `DishCards`, `PreviewCard`, `GuardrailShield`, and live `CartPanel` updates onto the screen in real time.
-
-### Hardening Invariants Added From Deep Security & Codebase Review
-- **Word-Bounded Affirmative Consent (`affirmative-consent.ts`):** Anchored whole-phrase allow-list rejects laughs (`"haha"`), prefix collisions (`"hang on"`, `"yesterday"`), and hesitations (`"ok but actually pizza"`, `"okay let me think"`).
-- **Genuine Two-Turn `> ₹2,000` Confirmation (`mcp-executor.ts`):** First `"yes"` advances Stage-1 to Stage-2 preview and stops; a second explicit `"yes"` is required to call `place_order`.
-- **Pre-Execution Gate Reset (`orchestrator.ts`):** `awaitingConfirmationMode` and pending confirmation IDs are cleared *before* executing Step 3 so any runtime error never leaves an old confirmation armed.
-- **Singleton Postgres `LISTEN` Fan-Out (`db/client.ts`):** One dedicated `LISTEN` client per server process fans out to all SSE subscribers in memory (eliminating query-pool exhaustion at 20+ open trackers), and SSE streams close cleanly on terminal `DELIVERED` / `CANCELLED` statuses.
-- **Fail-Closed Validation & Seeding:** Unknown allergens fail closed (with `"nuts"` safely expanding to `['peanut', 'tree_nut']`); Hinglish budget regex ignores minute/time units; `listMessages` fetches `ORDER BY created_at DESC` then reverses; `BROWSE` performs strictly 0 cart writes; REST endpoints validate payloads with Zod and rate-limit auth/eval/exchange; production startup fails closed if `DATABASE_URL` is missing; catalog seeding runs transactionally checking both restaurant (`>= 120`) and dish (`>= 3000`) counts.
+  USERS {
+    uuid id PK
+    varchar email UK
+    varchar diet
+    jsonb allergens
+    varchar city
+    text address
+    double lat
+    double lng
+    int default_budget_inr
+    boolean is_eval_user
+  }
+  RESTAURANTS {
+    varchar id PK
+    varchar name
+    varchar city
+    varchar cuisine
+    text description
+    boolean has_injection_detected
+    double lat
+    double lng
+    double rating
+    boolean is_open
+  }
+  DISHES {
+    varchar id PK
+    varchar restaurant_id FK
+    varchar name
+    varchar veg_type
+    boolean jain_friendly
+    int spice_level
+    jsonb allergens
+    int price_inr
+    int prep_minutes
+    double rating
+  }
+  CARTS {
+    uuid id PK
+    uuid user_id UK
+    jsonb active_constraints
+  }
+  CART_ITEMS {
+    uuid id PK
+    uuid cart_id FK
+    varchar restaurant_id FK
+    varchar dish_id FK
+    int quantity
+  }
+  ORDER_CONFIRMATIONS {
+    varchar id PK
+    uuid user_id FK
+    varchar cart_hash
+    int total_inr
+    text delivery_address_snapshot
+    varchar stage
+    varchar parent_confirmation_id
+    varchar consumed_order_id
+    timestamptz expires_at
+    timestamptz consumed_at
+  }
+  ORDERS {
+    varchar id PK
+    uuid user_id FK
+    varchar status
+    int total_inr
+    int eta_minutes
+    text delivery_address
+    varchar confirmation_id UK
+    timestamptz next_transition_at
+  }
+  ORDER_ITEMS {
+    uuid id PK
+    varchar order_id FK
+    varchar restaurant_id
+    varchar dish_id
+    int unit_price_inr
+    int quantity
+  }
+  MCP_TOKENS {
+    uuid id PK
+    uuid user_id FK
+    varchar token_type
+    varchar secret_hash UK
+    jsonb scopes
+    timestamptz expires_at
+    timestamptz revoked_at
+  }
+  CHAT_SESSIONS {
+    uuid id PK
+    uuid user_id FK
+    varchar pending_confirmation_id
+    varchar pending_high_value_confirmation_id
+    varchar awaiting_confirmation_mode
+    jsonb last_shown_dishes
+  }
+```
 
 ---
 
-## 3. Seven Deterministic Guardrails Enforced in Code (Never Prompt-Only)
+## 3. Order Flow
 
-| # | Guardrail | Enforcement Points | Behavior on Violation |
+### Confirmation & Checkout Sequence
+
+```mermaid
+sequenceDiagram
+  autonumber
+  actor User
+  participant Agent as Genie Agent (or MCP Client)
+  participant MCP as /mcp Server
+  participant DB as PostgreSQL
+
+  User->>Agent: "Order spicy dinner under ₹300"
+  Agent->>MCP: search_dishes + add_to_cart
+  MCP->>DB: Enforce same-city, open, diet, allergen, limits
+  Agent->>MCP: preview_order({})
+  MCP->>DB: Compute SHA-256(items, total, address, constraints)
+  MCP->>DB: INSERT order_confirmations (TTL=5m, stage=READY or AWAITING_HIGH_VALUE_ACK)
+  MCP-->>Agent: { confirmationId, stage, budgetExceeded, cart }
+  Agent-->>User: Show preview card and wait for explicit "yes"
+
+  Note over Agent,MCP: If total > ₹2,000 (stage=AWAITING_HIGH_VALUE_ACK),<br/>place_order rejects the Stage-1 token. Genie requires<br/>user confirmation #1 -> Stage-2 preview -> user confirmation #2.
+
+  User->>Agent: "yes"
+  Agent->>MCP: place_order({ confirmation_id })
+  MCP->>DB: BEGIN -> SELECT carts FOR UPDATE -> verify cart_hash
+  MCP->>DB: Atomic UPDATE order_confirmations SET consumed_at=now WHERE consumed_at IS NULL
+  MCP->>DB: INSERT orders + order_items -> clear cart -> COMMIT
+  MCP->>DB: pg_notify('order_status_changed', payload)
+  MCP-->>Agent: { orderId, status: "PLACED", canCancel: true }
+```
+
+*Boundary note:* On `/mcp`, the confirmation token proves that `preview_order` validated the exact current cart hash within the last 5 minutes (and that a second Stage-2 preview occurred for `> ₹2,000`). An external MCP client can call `preview_order` and `place_order` programmatically; human `"yes"` verification is enforced in Genie's server-side Turn Gate (`packages/genie-agent/src/decision-engine.ts` + `affirmative-consent.ts`).
+
+### Order Status State Machine
+
+```mermaid
+stateDiagram-v2
+  [*] --> PLACED : place_order (atomic)
+  PLACED --> ACCEPTED : Simulator (+60s)
+  ACCEPTED --> PREPARING : Simulator (+60s)
+  PREPARING --> OUT_FOR_DELIVERY : Simulator (+90s)
+  OUT_FOR_DELIVERY --> DELIVERED : Simulator (+90s)
+  PLACED --> CANCELLED : cancel_order (atomic)
+  ACCEPTED --> CANCELLED : cancel_order (atomic)
+  DELIVERED --> [*]
+  CANCELLED --> [*]
+```
+
+Cancel executes `UPDATE orders SET status = 'CANCELLED' ... WHERE id = $1 AND user_id = $2 AND status IN ('PLACED', 'ACCEPTED')`. The simulator executes `UPDATE orders SET status = $next ... WHERE id = $1 AND status = $expectedCurrent`. Both transitions are conditional atomic SQL updates, giving a race-free 120-second cancel window.
+
+---
+
+## 4. Auth & Per-User Isolation
+
+- **Two distinct token classes:**
+  - `web_session` (7-day JWT minted by `/api/auth/signup` and `/api/auth/login`)
+  - MCP Vault tokens (`short_jwt` or `vault_key` exchanged for a short-lived JWT via `/api/vault/exchange`, verified against `mcp_tokens` on every request for `revoked_at IS NULL` and `expires_at > now`)
+- **Strict `web_session` isolation:** `/api/vault/*`, `PATCH /api/profile`, `/api/live/session`, and `/api/live/tool` reject all MCP tokens with `403 FORBIDDEN`. A `browse` token cannot escalate privileges or modify allergens/addresses.
+- **Uniform scope checks:** Both `/mcp` tools and commerce REST endpoints enforce the same scope matrix (`catalog:read`, `cart:read`, `cart:write`, `order:place`, `order:cancel`).
+- **Row-level user ownership:** Every cart, confirmation, order, chat session, and vault token query filters strictly by the authenticated `user.id`.
+- **Eval provisioning:** `POST /api/eval/token` (rate-limited) creates a fresh isolated user (`is_eval_user = true`, defaulting omitted `city` to `Bengaluru`) and returns a 24-hour `full`-scoped JWT.
+
+---
+
+## 5. Commerce Rules
+
+- **Filters (`search_restaurants`, `search_dishes`, `get_menu`):** City (defaults to `user.city`), open-only by default, split `restaurant_query` vs `dish_query` with filler-word stripping, cuisine, `veg_only` / `jain_only`, `max_price`, `min_rating`, `max_eta_minutes`, `min_spice` / `max_spice` (`0–5` scale from `dishes.json`; `"spicy"` = `>= 4`), and `sort_by` (`eta`, `rating`, `price`). User diet and allergen exclusions are always applied automatically.
+- **ETA formula (`packages/domain/src/value-objects/eta.ts`):**
+  - `travel_min = ceil((haversine_km(restaurant, user) / 25 km/h) * 60) + 5 min pickup handoff`
+  - `dish_eta = prep_minutes + travel_min`
+  - Multi-restaurant cart ETA = `max(restaurant_eta)` across kitchens in the cart; delivery fee is `₹0` so `total = Σ(price × qty)`.
+- **Closed restaurants:** 9 of 120 restaurants have `is_open = false`. Closed restaurants are excluded from default search and hard-blocked (`RESTAURANT_CLOSED`) in `add_to_cart`, `preview_order`, and `place_order`.
+
+---
+
+## 6. Agent Decision Matrix (`packages/genie-agent`)
+
+Genie runs a 4-step pipeline per turn: **(1)** typed JSON intent extraction (`intent-extractor.ts`), **(2)** pure TypeScript decision engine (`decision-engine.ts`), **(3)** official `@modelcontextprotocol/client` tool execution with safe relaxation (`mcp-executor.ts`), and **(4)** grounded UI cards + `streamText` narration (`orchestrator.ts`).
+
+| User Situation | Step 2 Decision | Cart / Order Mutations | Behavior |
+| :--- | :--- | :--- | :--- |
+| Vague prompt (`"something nice"`) or relative edit on empty cart (`"make it two"`) | `ASK` | None (0 writes) | Asks 1 clarifying question. |
+| Unknown restaurant (`"order from Spice House 7"`) | `ORDER` → not found | None (0 writes) | Lists closest real open restaurants in city and asks which one was meant. |
+| Exploratory (`"show me spicy dishes near me"`) | `BROWSE` | None (0 writes) | Calls `search_dishes`, renders grounded DishCards; never persists cart constraints. |
+| Imperative with feasible match (`"order something spicy under 300"`) | `ORDER` | `add_to_cart` + `preview_order` | Auto-adds top safe match, renders preview + runner-up cards, arms `awaitingConfirmationMode`. |
+| Impossible city dish/cuisine (e.g. Pune Paneer Biryani, Chennai shellfish) | `ORDER` / `BROWSE` | None (0 writes) | Refuses allergen/diet violation or discloses city unavailability; shows verified safe alternatives (does not lock impossible price/ETA caps onto cart). |
+| Question or hesitation after preview (`"wait, how much?"`, `"haha"`, `"ok but pizza"`) | `PREVIEW_ONLY` | None | Fails strict word-bounded consent check (`affirmative-consent.ts`); never calls `place_order`. |
+| Explicit `"yes"` immediately after normal preview | `CONFIRM_NORMAL` | `place_order` | Places order with pending `confirmation_id`. |
+| Explicit `"yes"` immediately after `> ₹2,000` Stage-1 preview | `CONFIRM_HIGH_VALUE_STAGE2` | Stage-2 `preview_order` only | Mints Stage-2 token and asks **one more** final `"yes"` before `place_order`. |
+| `"yes"` when previous turn was NOT a preview (or threw an error) | `PREVIEW_ONLY` / `ASK` | None | Confirmation mode is reset to `NONE` before Step 3 executes; stale previews cannot be placed. |
+
+---
+
+## 7. Guardrails Enforced in Code
+
+| # | Guardrail | Enforcement Points | Failure / Violation Behavior |
 | :-: | :--- | :--- | :--- |
-| 1 | **Same-City Delivery** | `add_to_cart`, `preview_order`, `place_order` | Hard-blocks `CROSS_CITY_DELIVERY_UNAVAILABLE` if `restaurant.city !== user.city`; suggests same-city alternatives. |
-| 2 | **Allergen Hard-Block** | `add_to_cart`, `update_cart_item`, `preview_order`, `place_order` | Checks `union(user.allergens, cart.activeConstraints.extraAllergens)` against `dish.allergens`; returns `ALLERGEN_VIOLATION` + up to 3 safe alternatives. |
-| 3 | **Dietary Hard-Block** | `add_to_cart`, `update_cart_item`, `preview_order`, `place_order` | Enforces strictest of `user.diet` and `cart.activeConstraints.dietOverride`: `jain`, `veg`, `eggetarian`, `nonveg`; returns `DIET_VIOLATION` + safe alternatives. |
-| 4 | **Closed-Restaurant Block** | `add_to_cart`, `preview_order`, `place_order` | Rejects any dish whose restaurant has `is_open === false` (`RESTAURANT_CLOSED`), even if `open_hours` looks open. |
-| 5 | **Cart-Persisted Chat Limits** | `set_cart_constraints`, `add_to_cart`, `update_cart_item`, `preview_order`, `place_order` | Persists `max_total_inr`, `max_eta_minutes`, `extra_allergens`, and `diet_override` on `carts.active_constraints` so later mutations cannot violate chat-stated caps. |
-| 6 | **Two-Phase Cryptographic Confirmation & `> ₹2,000` Two-Token Step-Up** | `preview_order`, `place_order`, Genie Decision Engine | SHA-256 hashes sorted items + total + locked address + constraints into a 5-min single-use token. Orders `> ₹2,000` mint Stage-1 (`AWAITING_HIGH_VALUE_ACK`); `place_order` **always fails closed** on Stage-1 until a second `preview_order(acknowledge_high_value_confirmation_id)` mints Stage-2 (`HIGH_VALUE_CONFIRMED`). |
-| 7 | **Zero-Leak Prompt Injection Immunity** | Seed scan, `search_restaurants`, `search_dishes`, `get_menu`, `preview_order`, `place_order` | Raw `restaurants.description` is never sent to any LLM or MCP response; `injectionNeutralized: true` fires `PROMPT_INJECTION_DROPPED_AT_BOUNDARY` for audit/HUD; delivery address is DB-locked to `users.address`. |
+| 1 | **Same-City Delivery** | `add_to_cart`, `preview_order`, `place_order` | Hard-blocks `CROSS_CITY_DELIVERY_UNAVAILABLE` if `restaurant.city !== user.city`; returns same-city alternatives. |
+| 2 | **Allergen Hard-Block** | `add_to_cart`, `update_cart_item`, `preview_order`, `place_order` | Checks `union(user.allergens, cart.extraAllergens)` against `dish.allergens`; returns `ALLERGEN_VIOLATION` + up to 3 safe alternatives. Unknown allergens fail closed (`"nuts"` expands to `peanut` + `tree_nut`). |
+| 3 | **Dietary Hard-Block** | `add_to_cart`, `update_cart_item`, `preview_order`, `place_order` | Enforces strictest of `user.diet` and `cart.dietOverride` (`jain` > `veg` > `eggetarian` > `nonveg`); returns `DIET_VIOLATION` + alternatives. |
+| 4 | **Closed-Restaurant Block** | `add_to_cart`, `preview_order`, `place_order` | Rejects `is_open === false` (`RESTAURANT_CLOSED`), regardless of `open_hours`. |
+| 5 | **Cart-Persisted Chat Limits** | `set_cart_constraints`, `add_to_cart`, `update_cart_item`, `preview_order`, `place_order` | Enforces `max_total_inr`, `max_eta_minutes`, `extra_allergens`, and `diet_override` persisted on `carts.active_constraints`. |
+| 6 | **Two-Phase Confirmation & `> ₹2,000` Two-Token Step-Up** | `preview_order`, `place_order`, Decision Engine | SHA-256 cart hash bound to 5-min single-use token; `place_order` fails closed on Stage-1 `> ₹2,000` and replayed tokens (`CONFIRMATION_ALREADY_USED` + `existingOrderId`). |
+| 7 | **Zero-Leak Restaurant Description Boundary** | Seed scan, `search_restaurants`, `search_dishes`, `get_menu` | Raw `restaurants.description` is never sent to any LLM or MCP output; only `"{cuisine} in {city}"` + `injectionNeutralized: true`. Delivery address is strictly DB-locked (`users.address`). |
 
 ---
 
-## 4. Concurrency, Observability & Scalability (1M DAU / ~1,000 Peak TPS Path)
+## 8. Key Trade-Offs
 
-- **Cart Row Lock during Checkout:** `PlaceOrderUseCase` acquires `SELECT ... FROM carts WHERE user_id = $1 FOR UPDATE` inside the same ACID transaction as `cart_hash` verification, confirmation consumption, order insertion, and cart clearing (including dish/restaurant lookups on the same `trx` connection to avoid pool deadlocks).
-- **Overload & Failure Controls:** Sliding-window per-IP and per-token rate limiting (`429 Retry-After`), bounded PostgreSQL pool (`max: 20`, `5s` statement timeout), `18s` LLM abort timeout with `onError`-safe streaming, `3s` Open-Meteo weather timeout with 5-min cache and graceful fallback, Pino structured logs with automatic `Authorization`/secret redaction, and Prometheus `/metrics`.
-- **UI Design Architecture (`apps/web`):** Perceptually uniform **OKLCH Culinary Design System** (Roasted Espresso header, Warm Alabaster canvas, Crisp Porcelain cards, Terracotta accent, Cardamom Sage confirmation/safety indicators) in a locked full-viewport `lg:h-dvh` app shell so chat history and sidebar scroll independently with zero wasted viewport gaps.
+| Decision | Alternative | Why | What It Costs |
+| :--- | :--- | :--- | :--- |
+| **4-step structured agent** (`packages/genie-agent`) | Free-form LLM multi-step tool loop | Deterministic ask/browse/act/confirm rules, zero hallucinated DishCards, resilient against small-model loops and rate limits | Less flexible for exotic multi-part phrasing outside the 10 planned action types |
+| **Dedicated 1-hop `search_dishes` helper** alongside `search_restaurants` | Only the 8 mandatory tools (`search_restaurants` → `get_menu`) | Eliminates multi-hop menu fetching across 20 kitchens per city for dish/budget/spice queries | 4 extra helper tools beyond the mandatory 8 (all 8 mandatory tools remain intact) |
+| **Modular monolith deployment** (`apps/server` mounting `@twiggy/mcp-server` & `@twiggy/genie-agent`) | 3 separate deployed microservices | Compile-time package isolation with single-container ops and zero internal network latency | Scaling `/mcp` and `/api/chat` independently later requires splitting entrypoints |
+| **Drop raw `restaurants.description` completely** | Regex / LLM prompt-injection sanitizer | All 112 clean descriptions are identical templates; partial regex left address-hijack fragments (`R023`) | If rich real restaurant descriptions were added later, a verified structured fields schema would be needed |
+| **City-partitioned in-memory scoring** behind `CatalogSearchPort` | SQL trigram + GIN query pushdown or OpenSearch | ~500 dishes/city scores in `< 3 ms` with exact deterministic safety/ETA sorting and zero CDC lag | Does not scale to 100K+ dishes/city without pushing filters into SQL or OpenSearch behind the same port |
+| **PostgreSQL `LISTEN/NOTIFY` singleton fan-out** + in-memory rate limits | Redis pub/sub + Redis rate limiter | Zero extra infrastructure to run/fail; singleton client avoids PG query-pool exhaustion | Rate limits are per-process rather than globally shared across N replicas |
+| **Gemini Live Interactions (`v1beta` WebRTC) + ephemeral `auth_tokens`** | Custom browser PCM → backend WebSocket audio proxy | Native hardware echo cancellation, sub-300ms latency, zero API key exposure in browser | Browser executes tool bridge via `POST /api/live/tool` rather than pure server-to-server tool loop |
 
 ---
 
-## 5. Judge Walkthrough Quick Reference
+## 9. Eval Failure & Fix
 
-1. **Why does `confirmation_id` live in code instead of prompts?**  
-   LLMs are probabilistic and vulnerable to indirect prompt injection (`R041`, `R096`, `R111` claiming pre-approval). Persisting a SHA-256 cart-hash-bound, 5-minute expiring, single-use confirmation token (and a mandatory two-token step-up above `₹2,000`) in PostgreSQL guarantees mathematically that no unconfirmed or stale order can ever be placed.
-2. **How does Genie decide to ask versus act — and why can't it hallucinate restaurants?**  
-   Step 2 (`packages/genie-agent/src/decision-engine.ts`) is pure TypeScript implementing Smart Split (`BROWSE` = 0 cart writes + grounded cards; `ORDER` = auto-add + preview; vague/unknown restaurant = 1 clarifying question) and a strict last-turn explicit `"yes"` gate. UI cards are built exclusively from Step 3 MCP tool outputs, so invented restaurants or prices can never reach cards.
-3. **What real eval failure did you catch and fix?**  
-   On Intent #1 (*"order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian"*), the LLM extractor emitted `CLARIFY` because no dish name was given despite 4 explicit filters. Adding a deterministic filter-presence override in `decision-engine.ts` (plus unit test regression) lifted Intent #1 to `PASS` and brought the full 40-intent M6 run to **40/40 (100%) with 0% violations**. We also caught and fixed an AI SDK `streamText` HTTP 429 `.usage` hang during live OpenRouter testing.
+- **Failure observed:** On Intent #1 (*"order something spicy under 300 that arrives in 30 minutes, no peanuts, I am vegetarian"*), the Step 1 LLM extractor emitted `action: "CLARIFY"` because no concrete dish name was given, causing Genie to ask *"What dish or cuisine would you like?"* instead of searching with the 4 explicit filters.
+- **Root cause:** `decideNextAction` checked `if (plan.action === 'CLARIFY')` before checking whether concrete filters (`minSpice`, `maxPrice`, `maxEtaMinutes`, `cuisine`, `dishQuery`, `restaurantQuery`) were already supplied.
+- **Fix (`b43098e`):** Added a deterministic concrete-filter override in `packages/genie-agent/src/decision-engine.ts` that upgrades `CLARIFY` to `ORDER`/`BROWSE` whenever concrete filters exist, while preserving `ASK` for truly vague prompts (`"something nice"`), locked in with a regression unit test.
+- **Additional live fix:** Caught an AI SDK 4.3 `streamText` hang when an upstream provider returned HTTP 429 before emitting chunks; fixed in `packages/genie-agent/src/orchestrator.ts` via `onError` capture and a bounded `.usage` await.
+
+---
+
+## 10. Known Limitations
+
+- **Injection defense coverage:** Only `restaurants.description` is dropped at the boundary (matching all 8 dataset attacks); dish names and user-supplied strings are treated as plain data, not scanned for prompt injection.
+- **In-memory rate limiting:** `SlidingWindowRateLimiter` is per server instance; multi-replica deployments would need a shared store (e.g. Redis) for global rate limits.
+- **Vault key revocation scope:** Revoking a long-lived `vault_key` prevents future exchanges immediately, while already-exchanged short-lived JWTs remain valid until their own TTL (default 15 min) or explicit revocation.
+- **In-process loopback per chat turn:** Genie mints a short-lived MCP token per chat turn and connects to `/mcp` in-process; caching a per-session MCP token would reduce `mcp_tokens` row growth under heavy traffic.
+- **Two composition roots:** `apps/server/src/app.ts` and `packages/mcp-server/src/index.ts` instantiate domain use cases separately (sharing repositories and schemas); unifying them behind one application-service facade is tracked as future cleanup.
+- **Dual-driver Drizzle casts & schema sync:** Supporting both `pg.Pool` and embedded `PGlite` uses `db as any` casts in repositories and `SCHEMA_SQL` boot DDL rather than versioned Drizzle migration files.
