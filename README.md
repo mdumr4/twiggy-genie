@@ -51,7 +51,8 @@ Connecting LLMs directly to food commerce APIs breaks in predictable, dangerous 
 - **Enterprise MCP Token Vault:** Mint short-lived scoped JWTs (`browse`, `cart`, `full`), exchange vault keys, revoke tokens instantaneously, and inspect audit logs — with strict `web_session`-only isolation on Vault/Profile endpoints and uniform scope enforcement on both `/mcp` and REST.
 - **4-Step Structured Genie Agent (`@twiggy/genie-agent`):** Typed Intent Extractor → Pure TS Deterministic Decision Engine (Smart Split `BROWSE` vs. `ORDER`) → Official MCP Client Executor with safe code-level relaxation (never relaxes diet, allergens, city, or open status) → Grounded Cards + true `streamText` narration.
 - **Full Commerce & Live Lifecycle:** All 120 restaurants (`R001`–`R120`) and 3,000 dishes (`D0001`–`D3000`) across Bengaluru, Mumbai, Delhi, Hyderabad, Pune, and Chennai; multi-kitchen carts; Haversine ETA; atomic `FOR UPDATE` checkout; durable Order Simulator (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) with 120s cancel window and PostgreSQL `LISTEN/NOTIFY` SSE streaming.
-- **Bonus Experiences Built In:** Natural **Hinglish** understanding, **Open-Meteo live weather & time-of-day** craving suggestions, **G2 Preference Memory** from order history, and **Browser Voice Ordering** (Speech-In & TTS-Out).
+- **Real-Time Live Voice Ordering (`gemini-live-1` WebRTC):** Hands-free bidirectional voice conversations in English & Hinglish with hardware echo cancellation, natural barge-in, server-minted ephemeral `auth_tokens` (zero API key exposure in browser), and live MCP tool execution that syncs verified Dish Cards, Preview Cards, Guardrail Shield, and Live Cart onto your screen as you speak.
+- **Bonus Experiences Built In:** Natural **Hinglish** understanding, **Open-Meteo live weather & time-of-day** craving suggestions, **G2 Preference Memory** from order history, and browser Speech-In / TTS-Out fallback.
 
 ---
 
@@ -340,8 +341,8 @@ pnpm eval
 ```
 
 **Expected Verification Summary:**
-- `pnpm test:unit` → **19 / 19 passed** (`~50 ms`, 100% hermetic)
-- `pnpm test:integration` → **5 / 5 passed** (`~2.7 s`, covering all 12 tools, `ui://twiggy/genie-app.html`, allergen/diet/closed/cross-city/injection/`> ₹2,000` guardrails, Vault scope & `web_session` 403 isolation, and atomic cancel vs. simulator)
+- `pnpm test:unit` → **21 / 21 passed** (`~60 ms`, 100% hermetic — 15 domain + 6 Genie decision engine tests including adversarial consent, Hinglish time-vs-budget, and strict allergen tests)
+- `pnpm test:integration` → **5 / 5 passed** (`~3.0 s`, covering all 12 tools, `ui://twiggy/genie-app.html`, allergen/diet/closed/cross-city/injection/`> ₹2,000` guardrails, Vault scope & `web_session` 403 isolation, and atomic cancel vs. simulator)
 - `pnpm eval` → **40 / 40 passed (100%)**, **0% constraint violations**
 
 ---
