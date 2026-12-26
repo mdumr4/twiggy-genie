@@ -29,6 +29,7 @@ import { Hono } from 'hono';
 import { deleteCookie, getCookie, setCookie } from 'hono/cookie';
 import { cors } from 'hono/cors';
 import { stream, streamSSE } from 'hono/streaming';
+import * as z from 'zod';
 import { AuthAndVaultService } from './auth/vault-service.js';
 import type { AppConfig } from './config.js';
 import type { DatabaseHandle } from './db/client.js';
@@ -45,6 +46,11 @@ import { AppMetrics } from './infra/metrics.js';
 import { SlidingWindowRateLimiter } from './infra/rate-limit.js';
 import { getContextualSuggestions } from './infra/weather.js';
 import { logger } from './logger.js';
+import {
+  ALLOWED_LIVE_TOOL_NAMES,
+  createGeminiLiveSession,
+  executeLiveToolViaMcp,
+} from './live/gemini-live-service.js';
 import { DurableOrderSimulator, PostgresOrderEventBus } from './simulator/order-simulator.js';
 
 export interface ServerBundle {
@@ -114,6 +120,28 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   const ipLimiter = new SlidingWindowRateLimiter(300, 60_000);
   const mcpTokenLimiter = new SlidingWindowRateLimiter(120, 60_000);
   const chatLimiter = new SlidingWindowRateLimiter(40, 60_000);
+  const authLimiter = new SlidingWindowRateLimiter(30, 60_000);
+  const evalTokenLimiter = new SlidingWindowRateLimiter(120, 60_000);
+
+  const CartConstraintsBodySchema = z.object({
+    maxTotalInr: z.number().finite().positive().max(100_000).optional(),
+    maxEtaMinutes: z.number().finite().positive().max(300).optional(),
+    extraAllergens: z.array(z.string().min(1).max(40)).max(20).optional(),
+    dietOverride: z.enum(['veg', 'jain', 'eggetarian', 'nonveg']).optional(),
+    clear: z.boolean().optional(),
+  });
+
+  const parseFinitePositive = (raw: string | undefined): number | undefined => {
+    if (raw === undefined || raw.trim() === '') return undefined;
+    const num = Number(raw);
+    return Number.isFinite(num) && num >= 0 ? num : undefined;
+  };
+
+  const clientIp = (c: any): string =>
+    c.req.header('fly-client-ip') ??
+    c.req.header('x-real-ip') ??
+    c.req.header('x-forwarded-for')?.split(',')[0]?.trim() ??
+    'local';
 
   const app = new Hono();
 
@@ -129,7 +157,10 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
       origin: (origin) => {
         if (!origin) return '*';
         if (allowedOrigins.has('*') || allowedOrigins.has(origin)) return origin;
-        if (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:')) {
+        if (
+          config.nodeEnv !== 'production' &&
+          (origin.startsWith('http://localhost:') || origin.startsWith('http://127.0.0.1:'))
+        ) {
           return origin;
         }
         return '';
@@ -252,6 +283,10 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   // REQUIRED JUDGE CONTRACT: POST /api/eval/token
   // =========================================================================
   app.post('/api/eval/token', async (c) => {
+    const rl = evalTokenLimiter.check(clientIp(c));
+    if (!rl.allowed) {
+      return c.json({ error: 'RATE_LIMITED', message: 'Too many eval token requests.' }, 429);
+    }
     try {
       const body = (await c.req.json().catch(() => ({}))) as {
         diet?: string;
@@ -290,6 +325,10 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   // Auth (M1)
   // =========================================================================
   app.post('/api/auth/signup', async (c) => {
+    const rl = authLimiter.check(clientIp(c));
+    if (!rl.allowed) {
+      return c.json({ error: 'RATE_LIMITED', message: 'Too many auth requests. Try again shortly.' }, 429);
+    }
     try {
       const body = (await c.req.json()) as {
         email?: string;
@@ -301,9 +340,17 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
         address?: string;
         defaultBudgetInr?: number;
       };
-      if (!body.email || !body.password || body.password.length < 6 || !body.name) {
+      if (
+        !body.email ||
+        !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(body.email.trim()) ||
+        !body.password ||
+        body.password.length < 6 ||
+        body.password.length > 128 ||
+        !body.name ||
+        body.name.trim().length > 120
+      ) {
         return c.json(
-          { error: 'INVALID_INPUT', message: 'Name, email, and password (min 6 chars) are required.' },
+          { error: 'INVALID_INPUT', message: 'Valid name, email, and password (6–128 chars) are required.' },
           400,
         );
       }
@@ -337,6 +384,10 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.post('/api/auth/login', async (c) => {
+    const rl = authLimiter.check(clientIp(c));
+    if (!rl.allowed) {
+      return c.json({ error: 'RATE_LIMITED', message: 'Too many login attempts. Try again shortly.' }, 429);
+    }
     const body = (await c.req.json().catch(() => ({}))) as { email?: string; password?: string };
     if (!body.email || !body.password) {
       return c.json({ error: 'INVALID_INPUT', message: 'Email and password are required.' }, 400);
@@ -477,6 +528,10 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.post('/api/vault/exchange', async (c) => {
+    const rl = authLimiter.check(clientIp(c));
+    if (!rl.allowed) {
+      return c.json({ error: 'RATE_LIMITED', message: 'Too many token exchange attempts.' }, 429);
+    }
     const body = (await c.req.json().catch(() => ({}))) as {
       vaultKey?: string;
       ttlSeconds?: number;
@@ -516,14 +571,14 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
       restaurantQuery: q.restaurantQuery,
       vegOnly: q.vegOnly === 'true',
       jainOnly: q.jainOnly === 'true',
-      maxPrice: q.maxPrice ? Number(q.maxPrice) : undefined,
-      minRating: q.minRating ? Number(q.minRating) : undefined,
-      maxEtaMinutes: q.maxEtaMinutes ? Number(q.maxEtaMinutes) : undefined,
-      minSpice: q.minSpice ? Number(q.minSpice) : undefined,
-      maxSpice: q.maxSpice ? Number(q.maxSpice) : undefined,
+      maxPrice: parseFinitePositive(q.maxPrice),
+      minRating: parseFinitePositive(q.minRating),
+      maxEtaMinutes: parseFinitePositive(q.maxEtaMinutes),
+      minSpice: parseFinitePositive(q.minSpice),
+      maxSpice: parseFinitePositive(q.maxSpice),
       sortBy: (q.sortBy as 'eta' | 'rating' | 'price') || undefined,
       onlyOpen: q.onlyOpen !== 'false',
-      limit: q.limit ? Number(q.limit) : undefined,
+      limit: parseFinitePositive(q.limit),
     });
     return res.ok ? c.json(res.data) : c.json(res, 400);
   });
@@ -555,9 +610,9 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
     const res = await getMenuUseCase.execute(authOrRes.user, {
       restaurantId: c.req.param('id'),
       search: q.search,
-      maxPrice: q.maxPrice ? Number(q.maxPrice) : undefined,
-      minSpice: q.minSpice ? Number(q.minSpice) : undefined,
-      maxSpice: q.maxSpice ? Number(q.maxSpice) : undefined,
+      maxPrice: parseFinitePositive(q.maxPrice),
+      minSpice: parseFinitePositive(q.minSpice),
+      maxSpice: parseFinitePositive(q.maxSpice),
       onlySafe: q.onlySafe === 'true',
     });
     return res.ok ? c.json(res.data) : c.json(res, res.errorCode === 'NOT_FOUND' ? 404 : 400);
@@ -609,7 +664,20 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   app.post('/api/cart/constraints', async (c) => {
     const authOrRes = await requireCommerceScope(c, 'cart:write');
     if (authOrRes instanceof Response) return authOrRes;
-    const body = (await c.req.json().catch(() => ({}))) as Record<string, any>;
+    const raw = await c.req.json().catch(() => ({}));
+    const parsed = CartConstraintsBodySchema.safeParse(raw);
+    if (!parsed.success) {
+      return c.json(
+        {
+          ok: false,
+          errorCode: 'INVALID_INPUT',
+          message: 'Invalid cart constraints payload.',
+          issues: parsed.error.issues.map((i) => i.message),
+        },
+        400,
+      );
+    }
+    const body = parsed.data;
     const res = await setConstraintsUseCase.execute(authOrRes.user, {
       maxTotalInr: body.maxTotalInr,
       maxEtaMinutes: body.maxEtaMinutes,
@@ -668,6 +736,9 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   });
 
   app.post('/api/orders/:id/advance', async (c) => {
+    if (!config.enableDemoAdvance) {
+      return c.json({ error: 'FORBIDDEN', message: 'Manual stage advance is disabled in production.' }, 403);
+    }
     const userOrRes = await requireWebSession(c);
     if (userOrRes instanceof Response) return userOrRes;
     const updated = await simulator.advanceOrderManually(c.req.param('id'), userOrRes.id);
@@ -685,28 +756,41 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
     if (!existing) return c.json({ error: 'NOT_FOUND' }, 404);
 
     return streamSSE(c, async (sseStream) => {
-      await sseStream.writeSSE({
-        event: 'status',
-        data: JSON.stringify({
-          orderId: existing.id,
-          status: existing.status,
-          etaMinutes: existing.etaMinutes,
-          updatedAt: new Date().toISOString(),
-        }),
+      let closed = false;
+      let finishStream: (() => void) | null = null;
+      const donePromise = new Promise<void>((resolve) => {
+        finishStream = resolve;
       });
 
-      if (existing.status === 'DELIVERED' || existing.status === 'CANCELLED') {
-        return;
-      }
-
-      let closed = false;
       const unsub = await eventBus.subscribeOrderStatus((ev) => {
         if (closed || ev.orderId !== orderId || ev.userId !== authOrRes.user.id) return;
         void sseStream.writeSSE({
           event: 'status',
           data: JSON.stringify(ev),
         });
+        if (ev.status === 'DELIVERED' || ev.status === 'CANCELLED') {
+          closed = true;
+          finishStream?.();
+        }
       });
+
+      // Re-read after subscribe() so no transition between snapshot and subscribe is missed
+      const latest = (await orders.getOrderByIdForUser(orderId, authOrRes.user.id)) ?? existing;
+      await sseStream.writeSSE({
+        event: 'status',
+        data: JSON.stringify({
+          orderId: latest.id,
+          status: latest.status,
+          etaMinutes: latest.etaMinutes,
+          updatedAt: new Date().toISOString(),
+        }),
+      });
+
+      if (latest.status === 'DELIVERED' || latest.status === 'CANCELLED') {
+        closed = true;
+        await unsub();
+        return;
+      }
 
       const keepAlive = setInterval(() => {
         if (!closed) {
@@ -714,13 +798,14 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
         }
       }, 15_000);
 
-      await new Promise<void>((resolve) => {
-        sseStream.onAbort(() => {
-          closed = true;
-          clearInterval(keepAlive);
-          void unsub().finally(resolve);
-        });
+      sseStream.onAbort(() => {
+        closed = true;
+        finishStream?.();
       });
+
+      await donePromise;
+      clearInterval(keepAlive);
+      await unsub();
     });
   });
 
@@ -813,24 +898,24 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
   const genieOrchestrator = new GenieOrchestrator(config, chats, handleAuthedMcpRequest);
 
   app.get('/api/chat/sessions', async (c) => {
-    const auth = await resolveAuth(c);
-    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const sessions = await chats.listSessionsForUser(auth.user.id, 25);
+    const authOrRes = await requireCommerceScope(c, 'cart:write');
+    if (authOrRes instanceof Response) return authOrRes;
+    const sessions = await chats.listSessionsForUser(authOrRes.user.id, 25);
     return c.json({ sessions });
   });
 
   app.post('/api/chat/sessions', async (c) => {
-    const auth = await resolveAuth(c);
-    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
+    const authOrRes = await requireCommerceScope(c, 'cart:write');
+    if (authOrRes instanceof Response) return authOrRes;
     const body = (await c.req.json().catch(() => ({}))) as { title?: string };
-    const session = await chats.createSession(auth.user.id, body.title?.trim() || 'New Order Chat');
+    const session = await chats.createSession(authOrRes.user.id, body.title?.trim() || 'New Order Chat');
     return c.json({ session }, 201);
   });
 
   app.get('/api/chat/sessions/:id/messages', async (c) => {
-    const auth = await resolveAuth(c);
-    if (!auth) return c.json({ error: 'UNAUTHORIZED' }, 401);
-    const session = await chats.getSessionForUser(c.req.param('id'), auth.user.id);
+    const authOrRes = await requireCommerceScope(c, 'cart:write');
+    if (authOrRes instanceof Response) return authOrRes;
+    const session = await chats.getSessionForUser(c.req.param('id'), authOrRes.user.id);
     if (!session) return c.json({ error: 'NOT_FOUND' }, 404);
     const messages = await chats.listMessages(session.id, 100);
     return c.json({ session, messages });
@@ -925,6 +1010,100 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
         );
       }
     });
+  });
+
+  // =========================================================================
+  // REAL-TIME GEMINI LIVE VOICE API (gemini-live-1 WebRTC + Ephemeral Auth + /mcp Bridge)
+  // =========================================================================
+  const liveSessionLimiter = new SlidingWindowRateLimiter(15, 60_000);
+  const liveToolBodySchema = z.object({
+    toolName: z.string().min(1).max(64),
+    args: z.record(z.string(), z.unknown()).optional().default({}),
+  });
+
+  app.post('/api/live/session', async (c) => {
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
+
+    const rl = liveSessionLimiter.check(userOrRes.id);
+    if (!rl.allowed) {
+      return c.json(
+        { error: 'RATE_LIMITED', message: 'Live voice session rate limit reached. Try again shortly.' },
+        429,
+      );
+    }
+
+    if (!config.googleApiKey) {
+      return c.json(
+        {
+          error: 'LIVE_VOICE_UNAVAILABLE',
+          message: 'GEMINI_API_KEY / GOOGLE_GENERATIVE_AI_API_KEY is not configured on the server.',
+        },
+        503,
+      );
+    }
+
+    try {
+      const [weatherCtx, openCuisinesInCity] = await Promise.all([
+        getContextualSuggestions(userOrRes.city),
+        catalog.getOpenCuisinesInCity(userOrRes.city),
+      ]);
+
+      const session = await createGeminiLiveSession({
+        apiKey: config.googleApiKey,
+        user: userOrRes,
+        weatherHeadline: weatherCtx.headline,
+        openCuisinesInCity,
+      });
+
+      return c.json(session, 201);
+    } catch (err) {
+      logger.error({ err }, 'Failed to create Gemini Live session');
+      return c.json(
+        {
+          error: 'LIVE_SESSION_FAILED',
+          message: err instanceof Error ? err.message : 'Could not start live voice session.',
+        },
+        502,
+      );
+    }
+  });
+
+  app.post('/api/live/tool', async (c) => {
+    const userOrRes = await requireWebSession(c);
+    if (userOrRes instanceof Response) return userOrRes;
+
+    const raw = await c.req.json().catch(() => ({}));
+    const parsed = liveToolBodySchema.safeParse(raw);
+    if (!parsed.success || !ALLOWED_LIVE_TOOL_NAMES.has(parsed.data.toolName)) {
+      return c.json(
+        {
+          ok: false,
+          isError: true,
+          error: 'INVALID_TOOL',
+          message: `Unsupported live tool: "${raw?.toolName ?? ''}".`,
+        },
+        400,
+      );
+    }
+
+    // Mint an ephemeral short-lived MCP JWT strictly server-side so browser JS never handles MCP secrets
+    const minted = await authVault.mintMcpToken({
+      userId: userOrRes.id,
+      label: 'Genie Live Voice Tool Call',
+      preset: 'full',
+      ttlSeconds: 180,
+    });
+
+    const outcome = await executeLiveToolViaMcp({
+      mcpUrl: `${config.publicBaseUrl}/mcp`,
+      bearerToken: minted.token,
+      mcpFetch: handleAuthedMcpRequest,
+      toolName: parsed.data.toolName,
+      args: parsed.data.args,
+    });
+
+    return c.json(outcome);
   });
 
   return {

@@ -1,6 +1,7 @@
 'use client';
 
 import {
+  AudioLines,
   CheckCircle2,
   CloudSun,
   Flame,
@@ -22,6 +23,7 @@ import { CartPanel } from '@/components/CartPanel';
 import { DishCards } from '@/components/DishCards';
 import { FormattedMessage } from '@/components/FormattedMessage';
 import { GuardrailShield } from '@/components/GuardrailShield';
+import { LiveVoiceBar, type LiveToolUiPayload } from '@/components/LiveVoiceBar';
 import { OrderTracker } from '@/components/OrderTracker';
 import { ProfileModal } from '@/components/ProfileModal';
 import { ToolCallTrace } from '@/components/ToolCallTrace';
@@ -62,6 +64,7 @@ export default function HomePage() {
   // Modals & voice
   const [showVault, setShowVault] = useState(false);
   const [showProfile, setShowProfile] = useState(false);
+  const [showLiveVoice, setShowLiveVoice] = useState(false);
   const [ttsEnabled, setTtsEnabled] = useState(false);
   const [listening, setListening] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
@@ -315,6 +318,36 @@ export default function HomePage() {
     [],
   );
 
+  const handleLiveTranscriptFinal = useCallback((role: 'user' | 'assistant', text: string) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `live-${role}-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role,
+        content: text,
+        toolTrace: [],
+        guardrailEvents: [],
+      },
+    ]);
+  }, []);
+
+  const handleLiveToolExecuted = useCallback((payload: LiveToolUiPayload) => {
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: `live-tool-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+        role: 'assistant',
+        content: payload.toolTraceEntry.summary,
+        toolTrace: [payload.toolTraceEntry],
+        guardrailEvents: payload.guardrailEvents,
+        dishCards: payload.dishCards,
+        restaurantCards: payload.restaurantCards,
+        previewCard: payload.previewCard,
+        placedOrder: payload.placedOrder,
+      },
+    ]);
+  }, []);
+
   if (authLoading) {
     return (
       <div className="flex min-h-dvh items-center justify-center bg-[var(--canvas)] text-sm text-[var(--ink-secondary)]">
@@ -462,20 +495,44 @@ export default function HomePage() {
                 </button>
               ))}
             </div>
-            <button
-              type="button"
-              onClick={() => setTtsEnabled((v) => !v)}
-              className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium transition duration-150 ${
-                ttsEnabled
-                  ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
-                  : 'border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
-              }`}
-              title="Toggle Speech Output (TTS)"
-            >
-              {ttsEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
-              <span className="hidden sm:inline">Voice Out</span>
-            </button>
+            <div className="flex shrink-0 items-center gap-1.5">
+              <button
+                type="button"
+                onClick={() => setShowLiveVoice((v) => !v)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-3 py-1.5 text-[11px] font-semibold transition duration-150 ${
+                  showLiveVoice
+                    ? 'border-[var(--accent)] bg-[var(--accent)] text-white shadow-2xs'
+                    : 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)] hover:bg-[var(--accent)] hover:text-white'
+                }`}
+                title="Start real-time bidirectional Gemini Live voice call"
+              >
+                <AudioLines className="h-3.5 w-3.5" />
+                <span>Live Voice</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setTtsEnabled((v) => !v)}
+                className={`inline-flex shrink-0 items-center gap-1.5 rounded-full border px-2.5 py-1.5 text-[11px] font-medium transition duration-150 ${
+                  ttsEnabled
+                    ? 'border-[var(--accent-border)] bg-[var(--accent-soft)] text-[var(--accent)]'
+                    : 'border-[var(--border-subtle)] bg-[var(--surface-1)] text-[var(--ink-secondary)] hover:text-[var(--ink-primary)]'
+                }`}
+                title="Toggle Speech Output (TTS)"
+              >
+                {ttsEnabled ? <Volume2 className="h-3.5 w-3.5" /> : <VolumeX className="h-3.5 w-3.5" />}
+                <span className="hidden sm:inline">Voice Out</span>
+              </button>
+            </div>
           </div>
+
+          {showLiveVoice && (
+            <LiveVoiceBar
+              onTranscriptFinal={handleLiveTranscriptFinal}
+              onToolExecuted={handleLiveToolExecuted}
+              onCommerceRefresh={refreshCommerce}
+              onClose={() => setShowLiveVoice(false)}
+            />
+          )}
 
           {/* Scrollable Messages Area — Stretches Cleanly to Composer */}
           <div className="soft-scroll flex-1 overflow-y-auto px-5 py-6">
