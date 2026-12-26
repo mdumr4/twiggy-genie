@@ -454,7 +454,8 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
         if (!body.address) patch.address = CITY_DEFAULTS[targetCity].address;
       }
 
-      // Accept user-chosen live GPS or neighborhood coordinates when valid & within ~60 km of targetCity
+      // Accept user-chosen live GPS or neighborhood coordinates when inside the city's ~16 km kitchen zone
+      let locationChanged = body.city !== undefined;
       if (
         typeof body.lat === 'number' &&
         typeof body.lng === 'number' &&
@@ -463,9 +464,15 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
       ) {
         const dLat = Math.abs(body.lat - CITY_DEFAULTS[targetCity].lat);
         const dLng = Math.abs(body.lng - CITY_DEFAULTS[targetCity].lng);
-        if (dLat <= 0.6 && dLng <= 0.6) {
+        if (dLat <= 0.16 && dLng <= 0.16) {
           patch.lat = body.lat;
           patch.lng = body.lng;
+          locationChanged = true;
+        } else {
+          // Snap outer-metro coordinates to the city's kitchen hub so demo ETAs stay realistic
+          patch.lat = CITY_DEFAULTS[targetCity].lat;
+          patch.lng = CITY_DEFAULTS[targetCity].lng;
+          locationChanged = true;
         }
       }
 
@@ -475,6 +482,25 @@ export function createServerApp(config: AppConfig, dbHandle: DatabaseHandle): Se
       }
 
       const updated = await users.updateProfile(userOrRes.id, patch as any);
+
+      // Clear stale ETA / price session caps when user changes delivery location (keep safety allergens/diet intact!)
+      if (locationChanged) {
+        const currentCart = await carts.getOrCreateCart(userOrRes.id);
+        if (
+          currentCart.activeConstraints.maxEtaMinutes !== undefined ||
+          currentCart.activeConstraints.maxTotalInr !== undefined
+        ) {
+          await carts.updateCartConstraints(
+            userOrRes.id,
+            {
+              extraAllergens: currentCart.activeConstraints.extraAllergens,
+              dietOverride: currentCart.activeConstraints.dietOverride,
+            },
+            true,
+          );
+        }
+      }
+
       return c.json({ user: updated });
     } catch (err) {
       return c.json(

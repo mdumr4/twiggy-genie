@@ -326,7 +326,8 @@ export async function executeLiveToolViaMcp(params: {
             message: 'Poisoned restaurant description dropped at domain boundary.',
           });
         }
-        if ((Number(parsed.blockedBySafetyCount ?? 0)) > 0 && dishes.length === 0) {
+        const hadTargetedFoodQuery = Boolean(params.args.dish_query || params.args.cuisine);
+        if (hadTargetedFoodQuery && Number(parsed.blockedBySafetyCount ?? 0) > 0 && dishes.length === 0) {
           guardrailEvents.push({
             code: 'SAFETY_FILTER_BLOCKED',
             toolName: 'search_dishes',

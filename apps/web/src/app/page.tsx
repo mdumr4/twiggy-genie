@@ -52,7 +52,11 @@ export default function HomePage() {
   const [messages, setMessages] = useState<ChatMessageItem[]>([]);
   const [input, setInput] = useState('');
   const [sending, setSending] = useState(false);
-  const [notice, setNotice] = useState<{ kind: 'ok' | 'err'; text: string } | null>(null);
+  const [notice, setNotice] = useState<{
+    kind: 'ok' | 'err';
+    text: string;
+    canClearLimits?: boolean;
+  } | null>(null);
   const [contextBanner, setContextBanner] = useState<{
     headline: string;
     suggestedPrompts: string[];
@@ -64,12 +68,15 @@ export default function HomePage() {
   const [showLiveVoice, setShowLiveVoice] = useState(false);
   const bottomRef = useRef<HTMLDivElement>(null);
 
-  const flashNotice = useCallback((kind: 'ok' | 'err', text: string) => {
-    setNotice({ kind, text });
-    window.setTimeout(() => {
-      setNotice((curr) => (curr?.text === text ? null : curr));
-    }, 3500);
-  }, []);
+  const flashNotice = useCallback(
+    (kind: 'ok' | 'err', text: string, canClearLimits = false) => {
+      setNotice({ kind, text, canClearLimits });
+      window.setTimeout(() => {
+        setNotice((curr) => (curr?.text === text ? null : curr));
+      }, canClearLimits ? 7000 : 3500);
+    },
+    [],
+  );
 
   const refreshCommerce = useCallback(async () => {
     try {
@@ -237,7 +244,9 @@ export default function HomePage() {
       setCart(updated);
       flashNotice('ok', `Added ${dish.name} (₹${dish.priceInr}) to cart`);
     } catch (err) {
-      flashNotice('err', err instanceof Error ? err.message : 'Blocked by cart guardrail.');
+      const msg = err instanceof Error ? err.message : 'Blocked by cart guardrail.';
+      const isLimitErr = /limit|eta|minute|budget|max/i.test(msg);
+      flashNotice('err', msg, isLimitErr);
     }
   }
 
@@ -413,15 +422,28 @@ export default function HomePage() {
 
       {/* Floating Inline Notice Toast */}
       {notice && (
-        <div className="pointer-events-none fixed bottom-6 left-1/2 z-40 -translate-x-1/2 px-4">
+        <div className="fixed bottom-6 left-1/2 z-40 -translate-x-1/2 px-4">
           <div
-            className={`rounded-full border px-4 py-2 text-xs font-semibold shadow-lg backdrop-blur-md ${
+            className={`flex items-center gap-3 rounded-full border px-4 py-2 text-xs font-semibold shadow-lg backdrop-blur-md ${
               notice.kind === 'ok'
                 ? 'border-[var(--sage-border)] bg-[var(--sage-soft)] text-[var(--sage)]'
                 : 'border-[var(--crimson-border)] bg-[var(--crimson-soft)] text-[var(--crimson)]'
             }`}
           >
-            {notice.text}
+            <span>{notice.text}</span>
+            {notice.canClearLimits && (
+              <button
+                type="button"
+                onClick={async () => {
+                  await handleClearConstraints();
+                  setNotice(null);
+                  flashNotice('ok', 'Cleared active ETA/price cart limits — try adding again!');
+                }}
+                className="shrink-0 rounded-full bg-[var(--crimson)] px-2.5 py-0.5 text-[11px] font-semibold text-white hover:opacity-90"
+              >
+                Clear limits
+              </button>
+            )}
           </div>
         </div>
       )}
@@ -438,6 +460,9 @@ export default function HomePage() {
                 onClick={() => {
                   setActiveSessionId(undefined);
                   setMessages([]);
+                  if (!cart || cart.itemCount === 0) {
+                    void handleClearConstraints();
+                  }
                 }}
                 className="inline-flex shrink-0 items-center gap-1.5 rounded-full bg-[var(--accent)] px-3 py-1.5 text-xs font-semibold text-white shadow-2xs transition duration-150 hover:bg-[var(--accent-hover)]"
               >

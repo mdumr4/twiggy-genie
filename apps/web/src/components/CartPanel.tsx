@@ -25,7 +25,7 @@ export function CartPanel({
     (cart.activeConstraints.maxTotalInr !== undefined ||
       cart.activeConstraints.maxEtaMinutes !== undefined ||
       (cart.activeConstraints.extraAllergens?.length ?? 0) > 0 ||
-      cart.activeConstraints.minSpice !== undefined);
+      (cart.activeConstraints as any).dietOverride !== undefined);
 
   const budgetPct = cart
     ? Math.min(100, Math.round((cart.totalInr / Math.max(1, cart.budgetInr)) * 100))

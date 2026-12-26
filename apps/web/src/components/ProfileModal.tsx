@@ -158,11 +158,11 @@ export function ProfileModal({
           }
         }
 
-        if (minDist <= 45) {
+        if (minDist <= 15) {
+          // Inside the city's actual ~15 km demo kitchen delivery zone — use exact live GPS!
           setCity(nearestCity);
           setCoords({ lat: latitude, lng: longitude });
 
-          // Best-effort reverse geocode for a readable street address
           try {
             const res = await fetch(
               `https://nominatim.openstreetmap.org/reverse?format=jsonv2&lat=${latitude}&lon=${longitude}`,
@@ -181,7 +181,26 @@ export function ProfileModal({
 
           setLocationNotice({
             kind: 'ok',
-            text: `Live GPS matched ${nearestCity} (${minDist.toFixed(1)} km from city center). ETAs will use your exact location.`,
+            text: `Live GPS matched ${nearestCity} (${minDist.toFixed(1)} km from city center). ETAs will calculate from your exact location.`,
+          });
+        } else if (minDist <= 55) {
+          // Outer metro of a supported city — pick nearest in-zone neighborhood so ETAs stay realistic (~20-40 min)
+          setCity(nearestCity);
+          const presets = CITY_PRESETS[nearestCity];
+          let nearestPreset = presets[0]!;
+          let bestPresetDist = Infinity;
+          for (const p of presets) {
+            const pd = distanceKm(latitude, longitude, p.lat, p.lng);
+            if (pd < bestPresetDist) {
+              bestPresetDist = pd;
+              nearestPreset = p;
+            }
+          }
+          setCoords({ lat: nearestPreset.lat, lng: nearestPreset.lng });
+          setAddress(nearestPreset.address);
+          setLocationNotice({
+            kind: 'info',
+            text: `You're in outer ${nearestCity} (~${minDist.toFixed(0)} km from our 20 central demo kitchens, which would cause 90+ min ETAs). Snapped routing to nearest service zone: ${nearestPreset.label} — or pick any area below.`,
           });
         } else {
           const fallback = CITY_PRESETS[city][0]!;

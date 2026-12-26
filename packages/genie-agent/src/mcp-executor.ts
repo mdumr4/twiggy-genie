@@ -101,7 +101,12 @@ export class McpAgentExecutor {
 
       if (toolName === 'search_dishes') {
         summary = `${parsed?.dishes?.length ?? 0} safe dish(es) found in ${parsed?.city ?? ''}`;
-        if ((parsed?.blockedBySafetyCount ?? 0) > 0 && (parsed?.dishes?.length ?? 0) === 0) {
+        const hadTargetedFoodQuery = Boolean(args.dish_query || args.cuisine);
+        if (
+          hadTargetedFoodQuery &&
+          (parsed?.blockedBySafetyCount ?? 0) > 0 &&
+          (parsed?.dishes?.length ?? 0) === 0
+        ) {
           const ev: GenieGuardrailEvent = {
             code: 'SAFETY_FILTER_BLOCKED',
             toolName,
