@@ -1,15 +1,23 @@
 # Twiggy Genie
 
-Conversational food ordering platform across 6 Indian cities (`Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Pune`, `Chennai`) with a PostgreSQL commerce backend, a stateless MCP SDK v2 server (`/mcp`), code-enforced safety guardrails, and Genie (text + live voice web agent).
+Conversational food ordering platform across 6 Indian cities (`Bengaluru`, `Mumbai`, `Delhi`, `Hyderabad`, `Pune`, `Chennai`) with a PostgreSQL commerce backend, a stateless MCP SDK v2 server (`/mcp`), code-enforced safety guardrails, and **Genie** — a text and real-time bidirectional multilingual voice agent (English, Hindi, Hinglish & 70+ languages via `gemini-live-1` WebRTC).
 
 - **Live Web App:** `https://<vercel-deployment-url>` *(pending deployment — runs locally at `http://localhost:3000`)*
 - **Remote MCP Endpoint:** `https://<backend-deployment-url>/mcp` *(pending deployment — runs locally at `http://localhost:4000/mcp`)*
 - **Repository:** `https://github.com/<github-username>/twiggy-genie` *(replace after pushing public repo)*
 - **Architecture & Data Model:** [ARCHITECTURE.md](./ARCHITECTURE.md)
 
-<p align="center">
-  <img src="./docs/assets/genie-workspace.jpg" alt="Twiggy Genie workspace showing grounded dish cards, live cart, and order preview" width="88%" />
-</p>
+| Real-Time Live Voice Ordering (`gemini-live-1` WebRTC) | Grounded Dish Cards, Live Cart & Cryptographic Preview |
+| :---: | :---: |
+| <img src="./docs/assets/genie-live-voice.jpg" alt="Twiggy Genie live bidirectional WebRTC voice call connected" width="100%" /> | <img src="./docs/assets/genie-workspace.jpg" alt="Twiggy Genie grounded dish cards, live cart, and order preview" width="100%" /> |
+| *Hands-free bidirectional voice in English, Hindi & Hinglish with natural barge-in, mute/end controls, and live cart sync.* | *Verified dish cards from `/mcp` with 1-click `+ Add`, multi-kitchen live cart, explicit preview confirmation, and live SSE trackers.* |
+
+### What We Built
+- **Real-Time Multilingual Live Voice Concierge (`Talk Live`):** Powered by **Gemini Live (`gemini-live-1` over WebRTC)** with server-minted ephemeral `auth_tokens` (API key never leaves the server). Supports natural hands-free conversations in **English, Hindi, Hinglish, and 70+ languages**, instant voice barge-in/interruptions, rolling captions, and live `/mcp` tool execution so verified Dish Cards, Order Previews, Guardrail Shields, and Cart updates appear on screen as you speak.
+- **4-Step Structured Text Agent:** Typed JSON intent extraction → pure TypeScript decision engine (Smart Split `BROWSE` vs. `ORDER` + strict word-bounded `"yes"` confirmation gate) → official MCP v2 client with safe relaxation → grounded UI cards + streamed `streamText` narration.
+- **Smart Delivery Location & Safety Profile:** One-click **Use My Live Location** (browser GPS + reverse geocoding + automatic service-zone routing for realistic Haversine ETAs), quick neighborhood presets across all 6 cities, hard-blocked allergens, dietary rules (`veg`, `jain`, `eggetarian`, `nonveg`), optional spending alerts, and past-order preference memory — all protected from restaurant prompt-injection hijacks.
+- **Stateless MCP SDK v2 Server + SEP-1865 MCP App:** 12 typed tools (`inputSchema` + `outputSchema`) with an enterprise **MCP Token Vault** (short-lived scoped JWTs, instant revocation, audit log) and a bundled interactive MCP App UI (`ui://twiggy/genie-app.html`).
+- **Full Commerce & Live Order Lifecycle:** 120 restaurants, 3,000 dishes, multi-kitchen carts, atomic `FOR UPDATE` checkout, two-token `> ₹2,000` step-up, and PostgreSQL `LISTEN/NOTIFY` SSE tracking (`PLACED → ACCEPTED → PREPARING → OUT_FOR_DELIVERY → DELIVERED`) with a 120s atomic cancellation window.
 
 ---
 
@@ -46,9 +54,10 @@ Response shape:
 ### Minting Scoped Tokens via UI (MCP Token Vault)
 Sign in to the web app and open **MCP Vault** in the top header to mint short-lived tokens (`browse`, `cart`, or `full`), inspect audit logs, or revoke tokens.
 
-<p align="center">
-  <img src="./docs/assets/mcp-vault.jpg" alt="MCP Token Vault modal for minting and revoking scoped MCP tokens" width="76%" />
-</p>
+| Live GPS Delivery Location & Safety Profile | MCP Token Vault (Scoped JWTs & Instant Revocation) |
+| :---: | :---: |
+| <img src="./docs/assets/genie-location-profile.png" alt="Delivery Location picker with live GPS, city presets, dietary rules, and hard-blocked allergens" width="100%" /> | <img src="./docs/assets/mcp-vault.jpg" alt="MCP Token Vault modal for minting and revoking scoped MCP tokens" width="100%" /> |
+| *Live GPS detection, 1-click neighborhood presets, hard-blocked allergens, optional spending alert & preference memory.* | *Mint short-lived scoped tokens (`browse`, `cart`, `full`), copy MCP client JSON, inspect audit logs, or revoke instantly.* |
 
 ### Connecting MCP Inspector, Claude Desktop, or Cursor
 - **MCP Inspector (Streamable HTTP):**
@@ -93,9 +102,11 @@ Sign in to the web app and open **MCP Vault** in the top header to mint short-li
 | **G1** | Streaming replies with readable tool-call trace | **Working** | True `streamText` NDJSON streaming + collapsible `ToolCallTrace` per assistant turn. |
 | **G2** | Preference memory from past orders | **Working** | `get_user_context` aggregates past completed orders into favorite dishes/restaurants (`"What are my usual favorites?"`). |
 | **G3** | Live order tracking pushed over SSE | **Working** | `GET /api/orders/:id/stream` backed by PostgreSQL `LISTEN/NOTIFY` updates `OrderTracker` live. |
-| **Bonus** | Real-time bidirectional voice ordering | **Working** | Click **Talk Live** in the chat composer (`gemini-live-1` over WebRTC with server-minted ephemeral tokens routed through `/mcp`). |
-| **Bonus** | Hinglish ordering | **Working** | Try `"Bhai ₹300 ke andar kuch teekha mangwa de"`; deterministic Hinglish normalizer + LLM extraction. |
+| **Bonus** | Real-time bidirectional multilingual voice ordering (English, Hindi, Hinglish & 70+ languages) | **Working** | Click **Talk Live** in the chat composer (`gemini-live-1` over WebRTC with server-minted ephemeral tokens, voice barge-in, and live `/mcp` card/cart sync). |
+| **Bonus** | Hinglish & Hindi conversational ordering | **Working** | Speak in Hindi/Hinglish via **Talk Live** or type `"Bhai ₹300 ke andar kuch teekha mangwa de"`; deterministic Hinglish normalizer + LLM extraction. |
+| **Bonus** | Live GPS delivery location & city neighborhood presets | **Working** | Click location pill → **Use My Live Location** (auto-detects city, reverse-geocodes address, computes Haversine ETA from chosen location) or pick neighborhood presets. |
 | **Bonus** | Weather & time-of-day suggestions | **Working** | Open-Meteo live city weather + IST meal window banner (`GET /api/context/suggestions`). |
+| **Bonus** | SEP-1865 Interactive MCP App (`ui://twiggy/genie-app.html`) | **Working** | Renders dish cards, live cart, order preview & tracker natively inside Antigravity inline or side pane. |
 | **Bonus** | Group orders from a shared link | **Not done** | Intentionally omitted to prioritize security hardening and real-time voice. |
 
 ---
